@@ -4,7 +4,7 @@ import 'dart:convert';
 import 'geo_settings_manager.dart';
 
 class ApiConfig {
-  static const String domain = "https://blackforest-api.vseyal.com";
+  static const String domain = "https://app.theblackforestcakes.com";
   static const String baseUrl = "$domain/api";
   static const String appKey = "bf_pos_9f8d7e6c5b4a3210";
 

@@ -16,7 +16,7 @@ class ApiService {
   ApiService._internal();
   static ApiService get instance => _instance;
 
-  static const String _baseUrl = 'https://blackforest-api.vseyal.com/api';
+  static const String _baseUrl = 'https://app.theblackforestcakes.com/api';
   static String get baseUrl => _baseUrl;
   static const storage = FlutterSecureStorage();
 
@@ -2192,6 +2192,116 @@ Future<List<dynamic>> fetchEmployees() async {
       'url': mediaUrl,
       'doc': doc,
     };
+  }
+
+  /// Submit multi-photo task audit (for Table Cleaning or Kitchen Cleaning)
+  Future<Map<String, dynamic>> submitTaskPhotoAudit({
+    required String taskId,
+    required List<File> imageFiles,
+    String? notes,
+    String? role,
+    String? chefType,
+    String? branchId,
+    Function(int current, int total)? onProgress,
+  }) async {
+    final token = await _getToken();
+    final List<Map<String, dynamic>> uploadedPhotos = [];
+
+    for (int i = 0; i < imageFiles.length; i++) {
+      onProgress?.call(i + 1, imageFiles.length);
+      try {
+        final uploadRes = await uploadTaskProofImage(imageFiles[i]);
+        final photoId = uploadRes['id']?.toString();
+        final photoUrl = uploadRes['url']?.toString();
+        if (photoId != null || photoUrl != null) {
+          uploadedPhotos.add({
+            if (photoId != null && photoId.isNotEmpty) 'photo': photoId,
+            'photoUrl': photoUrl ?? '',
+            'capturedAt': DateTime.now().toIso8601String(),
+          });
+        }
+      } catch (e) {
+        debugPrint('Failed uploading table proof image $i: $e');
+      }
+    }
+
+    if (uploadedPhotos.isEmpty && imageFiles.isNotEmpty) {
+      throw Exception('Failed to upload proof photos to server');
+    }
+
+    final endpoints = [
+      '$_baseUrl/daily-tasks/submit-audit',
+      '$_baseUrl/tasks/submit-audit',
+      '$_baseUrl/task-photo-audits',
+    ];
+
+    for (final url in endpoints) {
+      try {
+        final res = await http.post(
+          Uri.parse(url),
+          headers: {
+            'Content-Type': 'application/json',
+            'Accept': 'application/json',
+            if (token != null) 'Authorization': 'Bearer $token',
+          },
+          body: jsonEncode({
+            'taskId': taskId,
+            'photos': uploadedPhotos,
+            'notes': notes ?? '',
+            'role': role ?? 'waiter',
+            'chefType': chefType ?? 'kitchen',
+            if (branchId != null) 'branchId': branchId,
+            'status': 'submitted',
+            'submittedAt': DateTime.now().toIso8601String(),
+          }),
+        );
+
+        if (res.statusCode == 200 || res.statusCode == 201) {
+          final data = jsonDecode(res.body);
+          return data is Map<String, dynamic> ? data : {'success': true};
+        }
+      } catch (e) {
+        debugPrint('Error posting audit to $url: $e');
+      }
+    }
+
+    return {'success': false, 'message': 'Failed to submit task photo audit'};
+  }
+
+  /// Check if there is an active sudden inspection pending for this branch / waiter
+  Future<Map<String, dynamic>> fetchPendingAudit({
+    String? employeeId,
+    String? userId,
+    String? branchId,
+    String? role,
+  }) async {
+    final token = await _getToken();
+    final queryParams = <String, String>{};
+    if (employeeId != null && employeeId.isNotEmpty) queryParams['employeeId'] = employeeId;
+    if (userId != null && userId.isNotEmpty) queryParams['userId'] = userId;
+    if (branchId != null && branchId.isNotEmpty) queryParams['branchId'] = branchId;
+    if (role != null && role.isNotEmpty) queryParams['role'] = role;
+
+    final uri = Uri.parse('$_baseUrl/checking/pending-audit').replace(
+      queryParameters: queryParams.isNotEmpty ? queryParams : null,
+    );
+
+    try {
+      final res = await http.get(
+        uri,
+        headers: {
+          'Accept': 'application/json',
+          if (token != null) 'Authorization': 'Bearer $token',
+        },
+      );
+      if (res.statusCode == 200) {
+        final data = jsonDecode(res.body);
+        if (data is Map<String, dynamic>) return data;
+      }
+    } catch (e) {
+      debugPrint('Error checking pending table audit: $e');
+    }
+    return {'success': false, 'hasPendingAudit': false};
   }
 
   Future<Map<String, dynamic>> toggleDailyTask({

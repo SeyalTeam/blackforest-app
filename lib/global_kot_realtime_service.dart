@@ -11,6 +11,7 @@ import 'package:blackforest_app/common_scaffold.dart';
 import 'package:blackforest_app/chat_page.dart';
 import 'package:blackforest_app/auth_session_manager.dart';
 import 'package:blackforest_app/kot_auto_print_service.dart';
+import 'package:blackforest_app/waiter_call_range_filter_service.dart';
 
 class GlobalKotRealtimeService {
   static final GlobalKotRealtimeService _instance = GlobalKotRealtimeService._internal();
@@ -29,6 +30,9 @@ class GlobalKotRealtimeService {
   String _wsBranchId = '';
   String _wsKitchenId = '';
   String _currentUserId = '';
+  String _userRole = '';
+  List<String> _candidateUserKeys = <String>[];
+  List<dynamic> _cachedTables = <dynamic>[];
   bool _isChef = false;
   final Set<String> _chefAssignedCategoryIds = {};
   
@@ -78,10 +82,95 @@ class GlobalKotRealtimeService {
     _wsKitchenId = (prefs.getString('kitchenId') ?? '').trim();
     _currentUserId = (prefs.getString('user_id') ?? prefs.getString('userId') ?? prefs.getString('employee_id') ?? '').trim();
     final userRole = (prefs.getString('role') ?? '').trim().toLowerCase();
+    _userRole = userRole;
+    _candidateUserKeys = WaiterCallRangeFilterService.resolveCandidateUserKeysFromPrefs(prefs);
     final chefCatList = prefs.getStringList('chef_assigned_category_ids') ?? <String>[];
     _chefAssignedCategoryIds.clear();
     _chefAssignedCategoryIds.addAll(chefCatList);
     _isChef = userRole == 'chef' || (userRole == 'kitchen' && _chefAssignedCategoryIds.isNotEmpty);
+
+    final cachedTablesRaw = prefs.getString('cached_tables_$_wsBranchId');
+    if (cachedTablesRaw != null && cachedTablesRaw.isNotEmpty) {
+      try {
+        _cachedTables = jsonDecode(cachedTablesRaw) as List<dynamic>;
+      } catch (_) {
+        _cachedTables = <dynamic>[];
+      }
+    } else {
+      _cachedTables = <dynamic>[];
+    }
+  }
+
+  bool _isTableAllocatedToMe({
+    required String sectionName,
+    required int tableNumber,
+    required List<dynamic> cachedTables,
+    required List<String> candidateKeys,
+  }) {
+    if (candidateKeys.isEmpty) return false;
+    final normalizedSearchSection =
+        WaiterCallRangeFilterService.normalizeSection(sectionName);
+
+    bool sectionHasAnyAllocations = false;
+    for (final section in cachedTables) {
+      if (section is! Map) continue;
+      final name = WaiterCallRangeFilterService.normalizeSection(
+        section['name']?.toString() ?? 'General',
+      );
+      if (name == normalizedSearchSection) {
+        final allocations = section['waiterAllocations'];
+        if (allocations is List && allocations.isNotEmpty) {
+          sectionHasAnyAllocations = true;
+          break;
+        }
+      }
+    }
+
+    if (!sectionHasAnyAllocations) {
+      return false;
+    }
+
+    for (final section in cachedTables) {
+      if (section is! Map) continue;
+      final name = WaiterCallRangeFilterService.normalizeSection(
+        section['name']?.toString() ?? 'General',
+      );
+      if (name == normalizedSearchSection) {
+        final allocations = section['waiterAllocations'];
+        if (allocations is List) {
+          for (final alloc in allocations) {
+            if (alloc is! Map) continue;
+            final rawNum = alloc['tableNumber']?.toString().trim() ?? '';
+            if (rawNum != tableNumber.toString()) continue;
+
+            final waiterVal = alloc['waiter'];
+            String waiterId = '';
+            String waiterName = '';
+            if (waiterVal is String) {
+              waiterId = waiterVal;
+            } else if (waiterVal is Map) {
+              waiterId = (waiterVal['id'] ?? waiterVal['_id'] ?? '')
+                  .toString()
+                  .trim();
+              waiterName = (waiterVal['name'] ?? waiterVal['username'] ?? '')
+                  .toString()
+                  .trim()
+                  .toLowerCase();
+            }
+
+            for (final candidate in candidateKeys) {
+              if (candidate.isNotEmpty &&
+                  (candidate == waiterId ||
+                      candidate.toLowerCase() == waiterName)) {
+                return true;
+              }
+            }
+          }
+        }
+      }
+    }
+
+    return false;
   }
 
   Future<void> connect() async {
@@ -102,7 +191,7 @@ class GlobalKotRealtimeService {
       final primaryHost = apiHostActive.trim().isNotEmpty ? apiHostActive.trim() : apiHostPrimary;
       final candidateHosts = <String>[
         primaryHost,
-        if (primaryHost != 'blackforest-api.vseyal.com') 'blackforest-api.vseyal.com',
+        if (primaryHost != 'app.theblackforestcakes.com') 'app.theblackforestcakes.com',
         if (primaryHost != 'blackforest.vseyal.com') 'blackforest.vseyal.com',
       ];
 
@@ -310,6 +399,28 @@ class GlobalKotRealtimeService {
 
     // Handle instant Waiter Call Alert
     if (eventType == 'waiter_call_received') {
+      if (_userRole == 'waiter') {
+        final eventCreatedBy = (message['createdBy'] ?? message['waiterId'] ?? message['userId'] ?? '').toString().trim();
+        final isMyCall = eventCreatedBy.isNotEmpty && _candidateUserKeys.contains(eventCreatedBy);
+        bool isMyTable = false;
+        if (!isMyCall) {
+          final tableNumStr = (message['tableNo'] ?? message['tableName'] ?? '').toString();
+          final sectionName = (message['section'] ?? '').toString();
+          final tableNumber = WaiterCallRangeFilterService.parseTableToken(tableNumStr) ?? 0;
+          if (tableNumber > 0 && sectionName.isNotEmpty) {
+            isMyTable = _isTableAllocatedToMe(
+              sectionName: sectionName,
+              tableNumber: tableNumber,
+              cachedTables: _cachedTables,
+              candidateKeys: _candidateUserKeys,
+            );
+          }
+        }
+        if (!isMyCall && !isMyTable) {
+          _updateController.add(null);
+          return;
+        }
+      }
       unawaited(_playWaiterCallSound());
       unawaited(KotAutoPrintService.syncWaiterCallAlertsOnly());
       _updateController.add(null);
@@ -379,6 +490,32 @@ class GlobalKotRealtimeService {
         final notifCatId = (message['categoryId'] ?? '').toString().trim();
         if (notifCatId.isNotEmpty && !_chefAssignedCategoryIds.contains(notifCatId)) {
           _updateController.add(null);
+          return;
+        }
+      }
+
+      if (_userRole == 'waiter') {
+        final eventCreatedBy = (message['createdBy'] ?? message['waiterId'] ?? message['userId'] ?? '').toString().trim();
+        final isMyOrder = eventCreatedBy.isNotEmpty && _candidateUserKeys.contains(eventCreatedBy);
+        bool isMyTable = false;
+        if (!isMyOrder && eventCreatedBy.isEmpty) {
+          final tableNumStr = (message['tableNo'] ?? message['tableName'] ?? '').toString();
+          final sectionName = (message['section'] ?? '').toString();
+          final tableNumber = WaiterCallRangeFilterService.parseTableToken(tableNumStr) ?? 0;
+          if (tableNumber > 0 && sectionName.isNotEmpty) {
+            isMyTable = _isTableAllocatedToMe(
+              sectionName: sectionName,
+              tableNumber: tableNumber,
+              cachedTables: _cachedTables,
+              candidateKeys: _candidateUserKeys,
+            );
+          }
+        }
+
+        if (!isMyOrder && !isMyTable) {
+          // This order belongs to another waiter (e.g. colleague). Do not alert this waiter.
+          _updateController.add(null);
+          _orderEventController.add(message);
           return;
         }
       }

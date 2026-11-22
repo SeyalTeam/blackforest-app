@@ -2,8 +2,8 @@ import 'dart:async';
 
 import 'package:shared_preferences/shared_preferences.dart';
 
-const String apiHostPrimary = 'blackforest-api.vseyal.com';
-const String apiHostFallback = 'blackforest-api.vseyal.com';
+const String apiHostPrimary = 'app.theblackforestcakes.com';
+const String apiHostFallback = 'app.theblackforestcakes.com';
 
 const String _api1EnabledKey = 'api_server_api1_enabled';
 

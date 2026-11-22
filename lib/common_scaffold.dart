@@ -47,6 +47,7 @@ import 'package:blackforest_app/session_prefs.dart';
 import 'package:flutter_foreground_task/flutter_foreground_task.dart';
 import 'package:intl/intl.dart';
 import 'package:blackforest_app/notification_service.dart';
+import 'package:blackforest_app/table_cleaning_audit_dialog.dart';
 
 enum PageType {
   home,
@@ -124,6 +125,9 @@ class _CommonScaffoldState extends State<CommonScaffold> {
   bool _showHomeNavigation = true;
   bool _showTableNavigation = false;
   Timer? _sessionCheckTimer;
+  Timer? _tableAuditTimer;
+  bool _isTableAuditShowing = false;
+  DateTime? _lastTableAuditCheck;
   bool _isLoggingOut = false;
   bool _isPrinterTestRunning = false;
   bool _isDrainingWebsiteAlertQueue = false;
@@ -257,6 +261,7 @@ class _CommonScaffoldState extends State<CommonScaffold> {
     _resetTimer(); // Changed from _startTimer() to _resetTimer() as per original code
     _startKitchenSync();
     _startSessionCheck();
+    _startTableAuditTimer();
     _initChatUnreadCheck();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
@@ -335,6 +340,7 @@ class _CommonScaffoldState extends State<CommonScaffold> {
     _inactivityTimer?.cancel();
     _kitchenSyncTimer?.cancel();
     _sessionCheckTimer?.cancel();
+    _tableAuditTimer?.cancel();
     _activeWaiterAutoCloseTimer?.cancel();
     _chatUnreadTimer?.cancel();
     _isOverlayDisposedByNavigation = true;
@@ -959,7 +965,7 @@ class _CommonScaffoldState extends State<CommonScaffold> {
 
       final response = await http
           .post(
-            Uri.parse('https://blackforest-api.vseyal.com/api/call-waiter/ack'),
+            Uri.parse('https://app.theblackforestcakes.com/api/call-waiter/ack'),
             headers: {
               'Authorization': 'Bearer $token',
               'Content-Type': 'application/json',
@@ -1039,6 +1045,105 @@ class _CommonScaffoldState extends State<CommonScaffold> {
     _sessionCheckTimer = null;
   }
 
+  void _startTableAuditTimer() {
+    _tableAuditTimer?.cancel();
+    _tableAuditTimer = Timer.periodic(const Duration(seconds: 25), (timer) {
+      if (!mounted) {
+        timer.cancel();
+        return;
+      }
+      _checkTableCleaningAudit();
+    });
+  }
+
+  Future<void> _checkTableCleaningAudit() async {
+    if (_isTableAuditShowing || !mounted) return;
+    final now = DateTime.now();
+    if (_lastTableAuditCheck != null && now.difference(_lastTableAuditCheck!).inSeconds < 20) {
+      return;
+    }
+    _lastTableAuditCheck = now;
+
+    try {
+      // 1. Check for manual/sudden inspection triggered from Dashboard Checking Menu
+      final pendingRes = await ApiService.instance.fetchPendingAudit(
+        employeeId: _employeeId,
+        role: 'waiter',
+      );
+
+      if (pendingRes['hasPendingAudit'] == true && pendingRes['audit'] is Map) {
+        final auditMap = Map<String, dynamic>.from(pendingRes['audit'] as Map);
+        if (mounted && !_isTableAuditShowing) {
+          _isTableAuditShowing = true;
+          await TableCleaningAuditDialog.show(
+            context,
+            task: {
+              'id': auditMap['id'] ?? 'sudden_inspection',
+              'title': auditMap['taskTitle'] ?? 'Table Cleaning Audit',
+              'requiresPhoto': true,
+            },
+            onCompleted: () {
+              _isTableAuditShowing = false;
+            },
+          );
+          _isTableAuditShowing = false;
+          return;
+        }
+      }
+
+      // 2. Check for daily random recurring tasks assigned to waiter / billing
+      final res = await ApiService.instance.fetchMyDailyTasks();
+      if (res['success'] == true && res['tasks'] is List) {
+        final tasks = List<Map<String, dynamic>>.from(
+          (res['tasks'] as List).map((e) => Map<String, dynamic>.from(e as Map)),
+        );
+
+        for (final t in tasks) {
+          final freq = (t['frequency']?.toString() ?? '').toLowerCase().trim();
+          final requiresPhoto = t['requiresPhoto'] == true;
+          final isCompleted = t['completed'] == true;
+
+          if (freq == 'random' && requiresPhoto) {
+            bool isDue = false;
+            final intervalVal = int.tryParse(t['randomIntervalValue']?.toString() ?? '') ?? 2;
+            final intervalUnit = (t['randomIntervalUnit']?.toString() ?? 'hours').toLowerCase();
+            final totalMinutes = intervalUnit == 'minutes' ? intervalVal : intervalVal * 60;
+
+            final completedAtStr = t['completedAt']?.toString();
+            if (completedAtStr == null || completedAtStr.isEmpty || !isCompleted) {
+              isDue = true;
+            } else {
+              final completedAt = DateTime.tryParse(completedAtStr);
+              if (completedAt != null) {
+                final elapsedMinutes = now.difference(completedAt).inMinutes;
+                final jitterFactor = 0.85 + (0.15 * ((t['id'].toString().hashCode.abs() % 100) / 100.0));
+                final triggerThresholdMinutes = (totalMinutes * jitterFactor).round();
+                if (elapsedMinutes >= triggerThresholdMinutes) {
+                  isDue = true;
+                }
+              }
+            }
+
+            if (isDue && mounted && !_isTableAuditShowing) {
+              _isTableAuditShowing = true;
+              await TableCleaningAuditDialog.show(
+                context,
+                task: t,
+                onCompleted: () {
+                  _isTableAuditShowing = false;
+                },
+              );
+              _isTableAuditShowing = false;
+              break;
+            }
+          }
+        }
+      }
+    } catch (e) {
+      debugPrint('Error in _checkTableCleaningAudit: $e');
+    }
+  }
+
   Future<void> _checkSessionValidity() async {
     final prefs = await SharedPreferences.getInstance();
     final token = prefs.getString('token');
@@ -1049,7 +1154,7 @@ class _CommonScaffoldState extends State<CommonScaffold> {
     try {
       final response = await http
           .get(
-            Uri.parse('https://blackforest-api.vseyal.com/api/users/me'),
+            Uri.parse('https://app.theblackforestcakes.com/api/users/me'),
             headers: {'Authorization': 'Bearer $token'},
           )
           .timeout(const Duration(seconds: 5));
@@ -1176,7 +1281,7 @@ class _CommonScaffoldState extends State<CommonScaffold> {
 
           // 1. Find the log record that has an ACTIVE session
           final searchUrl =
-              'https://blackforest-api.vseyal.com/api/attendance?where[user][equals]=$userId&where[activities.status][equals]=active&limit=1';
+              'https://app.theblackforestcakes.com/api/attendance?where[user][equals]=$userId&where[activities.status][equals]=active&limit=1';
           final searchResp = await http
               .get(
                 Uri.parse(searchUrl),
@@ -1215,7 +1320,7 @@ class _CommonScaffoldState extends State<CommonScaffold> {
                 final updateResp = await http
                     .patch(
                       Uri.parse(
-                        'https://blackforest-api.vseyal.com/api/attendance/$sessionId',
+                        'https://app.theblackforestcakes.com/api/attendance/$sessionId',
                       ),
                       headers: {
                         'Authorization': 'Bearer $token',
@@ -1423,7 +1528,7 @@ class _CommonScaffoldState extends State<CommonScaffold> {
       final branchRes = await http
           .get(
             Uri.parse(
-              'https://blackforest-api.vseyal.com/api/branches/$branchId?depth=1',
+              'https://app.theblackforestcakes.com/api/branches/$branchId?depth=1',
             ),
             headers: headers,
           )
@@ -2488,6 +2593,8 @@ class _KotPageState extends State<KotPage> {
   bool _isLoading = true;
   String? _errorMessage;
   String _role = '';
+  List<String> _kotWaiterUserKeys = <String>[];
+  List<dynamic> _kotCachedTables = <dynamic>[];
   String _kotSourceStatus = kotStatusSourceConfirmed;
   String _authToken = '';
   final List<_KotConfirmedItem> _items = <_KotConfirmedItem>[];
@@ -2647,7 +2754,7 @@ class _KotPageState extends State<KotPage> {
     String token,
   ) async {
     final billResponse = await http.get(
-      Uri.parse('https://blackforest-api.vseyal.com/api/billings/$billId'),
+      Uri.parse('https://app.theblackforestcakes.com/api/billings/$billId'),
       headers: {
         'Authorization': 'Bearer $token',
         'Content-Type': 'application/json',
@@ -2742,6 +2849,17 @@ class _KotPageState extends State<KotPage> {
     final role = _readText(prefs.getString('role')).toLowerCase();
     if (role.isNotEmpty) {
       _role = role;
+    }
+    _kotWaiterUserKeys = WaiterCallRangeFilterService.resolveCandidateUserKeysFromPrefs(prefs);
+    final cachedTablesRaw = prefs.getString('cached_tables_$_wsBranchId');
+    if (cachedTablesRaw != null && cachedTablesRaw.isNotEmpty) {
+      try {
+        _kotCachedTables = jsonDecode(cachedTablesRaw) as List<dynamic>;
+      } catch (_) {
+        _kotCachedTables = <dynamic>[];
+      }
+    } else {
+      _kotCachedTables = <dynamic>[];
     }
     final cachedChefCats =
         prefs.getStringList('chef_assigned_category_ids') ?? <String>[];
@@ -3181,6 +3299,34 @@ class _KotPageState extends State<KotPage> {
           return;
         }
       }
+
+      if (_role == 'waiter') {
+        final eventCreatedBy = _readText(message['createdBy'] ?? message['waiterId'] ?? message['userId']);
+        final isMyOrder = eventCreatedBy.isNotEmpty && _kotWaiterUserKeys.contains(eventCreatedBy);
+        bool isMyTable = false;
+        if (!isMyOrder && eventCreatedBy.isEmpty) {
+          final tableNumStr = _readText(message['tableNo'] ?? message['tableName']);
+          final sectionName = _readText(message['section']);
+          final tableNumber = WaiterCallRangeFilterService.parseTableToken(tableNumStr) ?? 0;
+          if (tableNumber > 0 && sectionName.isNotEmpty) {
+            isMyTable = _isTableAllocatedToMe(
+              sectionName: sectionName,
+              tableNumber: tableNumber,
+              cachedTables: _kotCachedTables,
+              candidateKeys: _kotWaiterUserKeys,
+            );
+          }
+        }
+
+        if (!isMyOrder && !isMyTable) {
+          if (billingId.isNotEmpty) {
+            unawaited(_fetchSingleBillAndMerge(billingId, _authToken));
+          }
+          _scheduleWsDrivenRefresh();
+          return;
+        }
+      }
+
       unawaited(_playKotAlertSound());
 
       try {
@@ -3264,7 +3410,7 @@ class _KotPageState extends State<KotPage> {
       return resolveApiAssetUrl(value);
     }
     if (value.startsWith('//')) return resolveApiAssetUrl('https:$value');
-    if (value.startsWith('blackforest-api.vseyal.com')) {
+    if (value.startsWith('app.theblackforestcakes.com')) {
       return resolveApiAssetUrl('https://$value');
     }
     if (value.startsWith('/')) {
@@ -4029,7 +4175,7 @@ class _KotPageState extends State<KotPage> {
         final foundIds = <String>{};
         final response = await http.get(
           Uri.parse(
-            'https://blackforest-api.vseyal.com/api/products?where[id][in]=$idsParam&depth=1&limit=100',
+            'https://app.theblackforestcakes.com/api/products?where[id][in]=$idsParam&depth=1&limit=100',
           ),
           headers: {
             'Authorization': 'Bearer $token',
@@ -4048,7 +4194,7 @@ class _KotPageState extends State<KotPage> {
         if (docs.isEmpty) {
           final fallbackResponse = await http.get(
             Uri.parse(
-              'https://blackforest-api.vseyal.com/api/products?where[_id][in]=$idsParam&depth=1&limit=100',
+              'https://app.theblackforestcakes.com/api/products?where[_id][in]=$idsParam&depth=1&limit=100',
             ),
             headers: {
               'Authorization': 'Bearer $token',
@@ -4066,7 +4212,7 @@ class _KotPageState extends State<KotPage> {
         if (docs.isEmpty) {
           final productIdFallbackResponse = await http.get(
             Uri.parse(
-              'https://blackforest-api.vseyal.com/api/products?where[productId][in]=$idsParam&depth=1&limit=100',
+              'https://app.theblackforestcakes.com/api/products?where[productId][in]=$idsParam&depth=1&limit=100',
             ),
             headers: {
               'Authorization': 'Bearer $token',
@@ -4122,7 +4268,7 @@ class _KotPageState extends State<KotPage> {
 
           final idEndpointResponse = await http.get(
             Uri.parse(
-              'https://blackforest-api.vseyal.com/api/products/${Uri.encodeComponent(id)}?depth=1',
+              'https://app.theblackforestcakes.com/api/products/${Uri.encodeComponent(id)}?depth=1',
             ),
             headers: {
               'Authorization': 'Bearer $token',
@@ -4136,7 +4282,7 @@ class _KotPageState extends State<KotPage> {
           if (productDoc.isEmpty) {
             final productIdLookup = await http.get(
               Uri.parse(
-                'https://blackforest-api.vseyal.com/api/products?where[productId][equals]=${Uri.encodeQueryComponent(id)}&depth=1&limit=1',
+                'https://app.theblackforestcakes.com/api/products?where[productId][equals]=${Uri.encodeQueryComponent(id)}&depth=1&limit=1',
               ),
               headers: {
                 'Authorization': 'Bearer $token',
@@ -4157,7 +4303,7 @@ class _KotPageState extends State<KotPage> {
           if (productDoc.isEmpty) {
             final upcLookup = await http.get(
               Uri.parse(
-                'https://blackforest-api.vseyal.com/api/products?where[upc][equals]=${Uri.encodeQueryComponent(id)}&depth=1&limit=1',
+                'https://app.theblackforestcakes.com/api/products?where[upc][equals]=${Uri.encodeQueryComponent(id)}&depth=1&limit=1',
               ),
               headers: {
                 'Authorization': 'Bearer $token',
@@ -4226,7 +4372,7 @@ class _KotPageState extends State<KotPage> {
             final query = Uri.encodeQueryComponent(queryText);
             final response = await http.get(
               Uri.parse(
-                'https://blackforest-api.vseyal.com/api/products?where[name][$operator]=$query&depth=1&limit=18',
+                'https://app.theblackforestcakes.com/api/products?where[name][$operator]=$query&depth=1&limit=18',
               ),
               headers: {
                 'Authorization': 'Bearer $token',
@@ -4321,7 +4467,7 @@ class _KotPageState extends State<KotPage> {
     if (cleanBillId.isEmpty || cleanToken.isEmpty || !mounted || _isRealtimeDisposed) return;
 
     try {
-      final url = 'https://blackforest-api.vseyal.com/api/billings/$cleanBillId?depth=1';
+      final url = 'https://app.theblackforestcakes.com/api/billings/$cleanBillId?depth=1';
       final res = await http.get(
         Uri.parse(url),
         headers: {
@@ -4604,7 +4750,7 @@ class _KotPageState extends State<KotPage> {
       final tomorrowStartUtc = tomorrowStartLocal.toUtc().toIso8601String();
 
       String urlString =
-          'https://blackforest-api.vseyal.com/api/billings?where[status][in][0]=pending&where[status][in][1]=ordered&where[status][in][2]=confirmed&where[status][in][3]=prepared&where[status][in][4]=delivered&where[createdAt][greater_than_equal]=$todayStartUtc&where[createdAt][less_than]=$tomorrowStartUtc&limit=100&sort=-updatedAt&depth=1';
+          'https://app.theblackforestcakes.com/api/billings?where[status][in][0]=pending&where[status][in][1]=ordered&where[status][in][2]=confirmed&where[status][in][3]=prepared&where[status][in][4]=delivered&where[createdAt][greater_than_equal]=$todayStartUtc&where[createdAt][less_than]=$tomorrowStartUtc&limit=100&sort=-updatedAt&depth=1';
       if (branchId.isNotEmpty) {
         urlString += '&where[branch][equals]=$branchId';
       }
@@ -4620,7 +4766,7 @@ class _KotPageState extends State<KotPage> {
       final tablesFuture = (branchId.isNotEmpty && token.isNotEmpty && cachedTables.isEmpty)
           ? http.get(
               Uri.parse(
-                'https://blackforest-api.vseyal.com/api/tables?where[branch][equals]=$branchId&limit=1&depth=1',
+                'https://app.theblackforestcakes.com/api/tables?where[branch][equals]=$branchId&limit=1&depth=1',
               ),
               headers: {'Authorization': 'Bearer $token'},
             ).timeout(const Duration(seconds: 4)).catchError((_) => http.Response('', 500))
@@ -5168,7 +5314,7 @@ class _KotPageState extends State<KotPage> {
 
           return http.patch(
             Uri.parse(
-              'https://blackforest-api.vseyal.com/api/billings/${activeItem.billId}',
+              'https://app.theblackforestcakes.com/api/billings/${activeItem.billId}',
             ),
             headers: {
               'Authorization': 'Bearer $token',
@@ -5195,7 +5341,7 @@ class _KotPageState extends State<KotPage> {
 
           updateResponse = await http.patch(
             Uri.parse(
-              'https://blackforest-api.vseyal.com/api/billings/${activeItem.billId}/items/status',
+              'https://app.theblackforestcakes.com/api/billings/${activeItem.billId}/items/status',
             ),
             headers: {
               'Authorization': 'Bearer $token',
@@ -5213,7 +5359,7 @@ class _KotPageState extends State<KotPage> {
             await Future.delayed(const Duration(milliseconds: 350));
             updateResponse = await http.patch(
               Uri.parse(
-                'https://blackforest-api.vseyal.com/api/billings/${activeItem.billId}/items/status',
+                'https://app.theblackforestcakes.com/api/billings/${activeItem.billId}/items/status',
               ),
               headers: {
                 'Authorization': 'Bearer $token',

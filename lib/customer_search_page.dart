@@ -629,7 +629,7 @@ class _CustomerSearchPageState extends State<CustomerSearchPage> {
       if (token == null) return userId;
 
       final response = await http.get(
-        Uri.parse('https://blackforest-api.vseyal.com/api/users/$userId?depth=1'),
+        Uri.parse('https://app.theblackforestcakes.com/api/users/$userId?depth=1'),
         headers: {'Authorization': 'Bearer $token'},
       );
 
