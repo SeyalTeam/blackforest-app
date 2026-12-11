@@ -593,8 +593,15 @@ class GlobalKotRealtimeService {
 
       // Realtime increment of unread counter badge
       final currentUnread = CommonScaffold.unreadChatNotifier.value;
-      CommonScaffold.setUnreadChatCount(currentUnread + 1);
-      ChatPage.setUnreadChatCount(currentUnread + 1);
+      final preview = text.isNotEmpty ? text : null;
+      CommonScaffold.setUnreadChatCount(
+        currentUnread + 1,
+        latestMessage: preview,
+      );
+      ChatPage.setUnreadChatCount(
+        currentUnread + 1,
+        latestMessage: preview,
+      );
     }
   }
 
