@@ -951,6 +951,14 @@ class _LoginPageState extends State<LoginPage> {
         }
 
         final userRole = fullUser['role']?.toString().toLowerCase() ?? '';
+        final rawAdditionalRoles = fullUser['additionalRoles'];
+        final List<String> additionalRoles = rawAdditionalRoles is List
+            ? rawAdditionalRoles
+                .map((r) => r.toString().toLowerCase().trim())
+                .where((r) => r.isNotEmpty)
+                .toList()
+            : [];
+        final allRoles = <String>{if (userRole.isNotEmpty) userRole, ...additionalRoles};
         final userName =
             fullUser['name']?.toString() ??
             fullUser['username']?.toString() ??
@@ -959,20 +967,20 @@ class _LoginPageState extends State<LoginPage> {
             (fullUser['id'] ?? fullUser['_id'])?.toString() ?? '';
 
         debugPrint(
-          'Login success. Role: $userRole, Name: $userName, ID: $userId',
+          'Login success. Role: $userRole, Additional: $additionalRoles, Name: $userName, ID: $userId',
         );
 
         final isKitchen = fullUser['isKitchen'] is bool
             ? fullUser['isKitchen'] as bool
-            : (fullUser['isKitchen'] == true || userRole == 'kitchen');
+            : (fullUser['isKitchen'] == true || allRoles.contains('kitchen'));
         final isStock = fullUser['isStock'] is bool
             ? fullUser['isStock'] as bool
             : (fullUser['isStock'] == true ||
-                userRole == 'chef' ||
-                userRole == 'supervisor' ||
-                userRole == 'manager' ||
-                userRole == 'driver' ||
-                userRole == 'factory');
+                allRoles.contains('chef') ||
+                allRoles.contains('supervisor') ||
+                allRoles.contains('manager') ||
+                allRoles.contains('driver') ||
+                allRoles.contains('factory'));
 
         // Extract Branch ID and Name
         final branchObj = fullUser['branch'] ?? data['branch'];
@@ -1113,6 +1121,7 @@ class _LoginPageState extends State<LoginPage> {
         await prefs.setString('employee_id', userId);
         await prefs.setString('role', userRole);
         await prefs.setString('userRole', userRole);
+        await prefs.setStringList('additionalRoles', additionalRoles);
         await prefs.setString('userName', userName);
         await prefs.setString('user_name', userName);
         await prefs.setString('employee_name', userName);
