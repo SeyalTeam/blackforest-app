@@ -1,9 +1,10 @@
+import 'dart:math' as math;
 import 'package:flutter/material.dart';
-import 'package:flutter_secure_storage/flutter_secure_storage.dart';
-import 'package:intl/intl.dart';
+import 'package:intl/intl.dart' hide TextDirection;
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'api_service.dart';
+import 'safe_secure_storage.dart';
 
 class RankCardPage extends StatefulWidget {
   const RankCardPage({super.key});
@@ -13,25 +14,57 @@ class RankCardPage extends StatefulWidget {
 }
 
 class _RankCardPageState extends State<RankCardPage> {
-  final _storage = const FlutterSecureStorage();
+  final _storage = const SafeSecureStorage();
 
-  String _selectedPeriod = 'month'; // 'today' | 'week' | 'month' | 'previous_month'
+  String _selectedPeriod = 'today'; // 'today' | 'week' | 'month' | 'previous_month'
   DateTime _selectedMonth = DateTime.now();
   bool _isLoading = true;
   String? _errorMessage;
+  bool _showAllSubjects = false;
 
   String _employeeName = 'Waiter';
   String _employeeRole = 'waiter';
+  // ignore: unused_field
   String _employeeCode = '';
   String _branchId = '';
   String _branchName = 'VSeyal';
   String _companyName = 'BlackForest Cakes';
   String _leaderboardScope = 'branch'; // 'branch' | 'company' | 'overall'
+  // ignore: unused_field
   String? _photoUrl;
   String _employeeDocId = '';
   String _userId = '';
+  bool _isKitchen = true;
+  bool _isStock = false;
+
+  String get _roleSingular {
+    final r = _employeeRole.toLowerCase();
+    if (r == 'chef' || r == 'kitchen') {
+      if (_isKitchen && !_isStock) return 'Kitchen Chef';
+      if (_isStock && !_isKitchen) return 'Stock Chef';
+      return 'Chef';
+    }
+    if (r == 'supervisor' || r == 'manager') return 'Supervisor';
+    if (r == 'cashier') return 'Cashier';
+    if (r == 'driver') return 'Driver';
+    return 'Waiter';
+  }
+
+  String get _rolePlural {
+    final r = _employeeRole.toLowerCase();
+    if (r == 'chef' || r == 'kitchen') {
+      if (_isKitchen && !_isStock) return 'Kitchen Chefs';
+      if (_isStock && !_isKitchen) return 'Stock Chefs';
+      return 'Chefs';
+    }
+    if (r == 'supervisor' || r == 'manager') return 'Supervisors';
+    if (r == 'cashier') return 'Cashiers';
+    if (r == 'driver') return 'Drivers';
+    return 'Waiters';
+  }
 
   Map<String, dynamic>? _reportData;
+  DateTime? _cachedWorkStartTime;
 
   @override
   void initState() {
@@ -46,11 +79,11 @@ class _RankCardPageState extends State<RankCardPage> {
           prefs.getString('userName') ??
           prefs.getString('user_name') ??
           prefs.getString('employee_name') ??
-          'Waiter';
+          'Staff';
       final cachedRole = (await _storage.read(key: 'userRole')) ??
           prefs.getString('userRole') ??
           prefs.getString('role') ??
-          'waiter';
+          '';
       final cachedEmpId = (await _storage.read(key: 'employeeDocId')) ??
           (await _storage.read(key: 'employeeId')) ??
           prefs.getString('employee_id') ??
@@ -73,6 +106,20 @@ class _RankCardPageState extends State<RankCardPage> {
           prefs.getString('userId') ??
           '';
       final cachedPhoto = prefs.getString('employee_photo_url');
+      final cachedIsKitchenStr = (await _storage.read(key: 'userIsKitchen')) ??
+          prefs.getString('userIsKitchen');
+      final cachedIsStockStr = (await _storage.read(key: 'userIsStock')) ??
+          prefs.getString('userIsStock');
+      final cachedIsKitchen = cachedIsKitchenStr == null ? true : (cachedIsKitchenStr == 'true');
+      final cachedIsStock = cachedIsStockStr == null ? false : (cachedIsStockStr == 'true');
+
+      final cachedWorkStart = (await _storage.read(key: 'workStartTime')) ??
+          prefs.getString('workStartTime') ??
+          prefs.getString('user_work_start_time');
+      DateTime? resolvedStart;
+      if (cachedWorkStart != null && cachedWorkStart.isNotEmpty) {
+        resolvedStart = DateTime.tryParse(cachedWorkStart);
+      }
 
       if (mounted) {
         setState(() {
@@ -85,6 +132,11 @@ class _RankCardPageState extends State<RankCardPage> {
           _companyName = cachedCompany.isNotEmpty ? cachedCompany : 'BlackForest Cakes';
           _userId = cachedUserId;
           _photoUrl = cachedPhoto;
+          _isKitchen = cachedIsKitchen;
+          _isStock = cachedIsStock;
+          if (resolvedStart != null) {
+            _cachedWorkStartTime = resolvedStart;
+          }
         });
       }
 
@@ -129,6 +181,29 @@ class _RankCardPageState extends State<RankCardPage> {
              (res['rankingList'] is List && (res['rankingList'] as List).isNotEmpty));
 
         if (hasScores && hasRankings) {
+          bool currentIsKitchen = _isKitchen;
+          bool currentIsStock = _isStock;
+          if (res['isKitchen'] is bool) {
+            currentIsKitchen = res['isKitchen'] as bool;
+            _storage.write(key: 'userIsKitchen', value: currentIsKitchen.toString());
+            SharedPreferences.getInstance().then((p) => p.setString('userIsKitchen', currentIsKitchen.toString()));
+          }
+          if (res['isStock'] is bool) {
+            currentIsStock = res['isStock'] as bool;
+            _storage.write(key: 'userIsStock', value: currentIsStock.toString());
+            SharedPreferences.getInstance().then((p) => p.setString('userIsStock', currentIsStock.toString()));
+          }
+
+          if (res['workStartTime'] != null && res['workStartTime'].toString().isNotEmpty) {
+            final wStartStr = res['workStartTime'].toString();
+            _storage.write(key: 'workStartTime', value: wStartStr);
+            SharedPreferences.getInstance().then((p) => p.setString('workStartTime', wStartStr));
+            final parsed = DateTime.tryParse(wStartStr);
+            if (parsed != null) {
+              _cachedWorkStartTime = parsed;
+            }
+          }
+
           final fallback = _generateLocalFallbackData(monthStr, _selectedPeriod);
           final merged = Map<String, dynamic>.from(fallback)..addAll(res);
           if (res['rule6TableBilling'] == null && fallback['rule6TableBilling'] != null) {
@@ -138,12 +213,41 @@ class _RankCardPageState extends State<RankCardPage> {
             merged['rule7CounterBilling'] = fallback['rule7CounterBilling'];
           }
 
-          // Handle dynamic rules list from server
+          // Render rules 100% dynamically from backend whenever server returned rules.
+          // Only fall back to local role/assignment filtering when using offline demo rules.
           final resRules = (res['rules'] as List<dynamic>?) ?? [];
           if (resRules.isNotEmpty) {
             merged['rules'] = resRules;
           } else {
-            merged['rules'] = (fallback['rules'] as List<dynamic>?) ?? [];
+            final rawRules = (fallback['rules'] as List<dynamic>?) ?? [];
+            final isChefRole = _employeeRole.toLowerCase() == 'chef' || _employeeRole.toLowerCase() == 'kitchen';
+            if (isChefRole) {
+              merged['rules'] = rawRules.where((r) {
+                if (r is! Map) return true;
+                final cat = (r['category'] ?? '').toString();
+                if (cat == 'call_speed' || cat == 'billing' || cat == 'billing_table' || cat == 'billing_counter' || cat == 'hygiene') {
+                  return false;
+                }
+                if (!currentIsKitchen &&
+                    (cat == 'kot_time' ||
+                        cat == 'chef_kitchen_volume' ||
+                        cat == 'chef_kitchen_qty' ||
+                        cat == 'reviews' ||
+                        cat == 'chef_new_products')) {
+                  return false;
+                }
+                if (!currentIsStock &&
+                    (cat == 'chef_stock_fulfillment' ||
+                        cat == 'chef_stock_volume' ||
+                        cat == 'chef_stock_qty' ||
+                        cat == 'chef_stock_time')) {
+                  return false;
+                }
+                return true;
+              }).toList();
+            } else {
+              merged['rules'] = rawRules;
+            }
           }
 
           // Safeguard scope rankings if server returned empty or missing scopes
@@ -157,7 +261,7 @@ class _RankCardPageState extends State<RankCardPage> {
             }
           }
 
-          // Recalculate totalScore and totalMaxMarks across all rules
+          // Recalculate totalScore and totalMaxMarks across all active rules
           final finalRules = (merged['rules'] as List<dynamic>?) ?? [];
           if (finalRules.isNotEmpty) {
             final computedMax = finalRules.fold<num>(0, (sum, r) => sum + ((r is Map ? r['maxMarks'] : 100) as num? ?? 100));
@@ -169,6 +273,8 @@ class _RankCardPageState extends State<RankCardPage> {
             }
           }
           setState(() {
+            _isKitchen = currentIsKitchen;
+            _isStock = currentIsStock;
             _reportData = merged;
             if (res['employeeName'] != null && res['employeeName'].toString().isNotEmpty) {
               _employeeName = res['employeeName'].toString();
@@ -213,31 +319,17 @@ class _RankCardPageState extends State<RankCardPage> {
     final kotScore = (90 + (seed % 9)).clamp(70, 100);
     final tableScore = (91 + (seed % 9)).clamp(75, 100);
     final counterScore = (88 + (seed % 11)).clamp(70, 100);
-
-    final totalMarksVal = (callScore + attScore + taskScore + billScore + kotScore + tableScore + counterScore);
-    const totalMaxMarksVal = 700;
-    final avg = (totalMarksVal / 7).round();
-
-    String grade = 'Grade A';
-    String gradeTag = '✅ Target Met';
-    String recommendation = 'Solid, consistent performance meeting operational targets. Keep up the high standard.';
-
-    if (avg >= 90) {
-      grade = 'Grade A+';
-      gradeTag = '🌟 Star Performer';
-      recommendation = 'Outstanding overall performance across punctuality, task execution, and table service. Highly recommended for incentive.';
-    } else if (avg < 80 && avg >= 65) {
-      grade = 'Grade B';
-      gradeTag = '⚠️ Average';
-      recommendation = 'Fair contribution with minor gaps in table response timing. Supervisor coaching recommended.';
-    } else if (avg < 65) {
-      grade = 'Grade C';
-      gradeTag = '🚨 Needs Improvement';
-      recommendation = 'Performance is below acceptable SLA thresholds. Immediate counseling required.';
-    }
+    final chefKitchenScore = (89 + (seed % 9)).clamp(70, 100);
+    final chefStockFulfillScore = (92 + (seed % 7)).clamp(70, 100);
+    final chefStockVolScore = (90 + (seed % 8)).clamp(70, 100);
 
     final isToday = period == 'today';
     final isWeek = period == 'week';
+
+    final isChefRole = _employeeRole.toLowerCase() == 'chef' || _employeeRole.toLowerCase() == 'kitchen';
+    final isSupervisorRole = _employeeRole.toLowerCase() == 'supervisor' || _employeeRole.toLowerCase() == 'manager';
+    final isCashierRole = _employeeRole.toLowerCase() == 'cashier';
+    final isWaiterRole = !isChefRole && !isSupervisorRole && !isCashierRole;
 
     final totalCalls = isToday ? (5 + (seed % 4)) : isWeek ? (22 + (seed % 6)) : (85 + (seed % 15));
     final under30s = totalCalls > 1 ? totalCalls - 1 : totalCalls;
@@ -282,58 +374,389 @@ class _RankCardPageState extends State<RankCardPage> {
     final branchNameVal = _branchName.isNotEmpty ? _branchName : 'VSeyal';
     final companyNameVal = _companyName.isNotEmpty ? _companyName : 'BlackForest Cakes';
 
+    final List<Map<String, dynamic>> fallbackRules = [
+      if (isWaiterRole)
+        {
+          'id': 'rule-call-speed',
+          'title': '🚨 Waiter Call Response Speed (< 30s)',
+          'category': 'call_speed',
+          'maxMarks': 100,
+          'score': callScore,
+          'ratingLabel': '🟢 Excellent (< 30s)',
+          'summary': '${avgSpeed}s avg speed ($under30s/$totalCalls calls < 30s)',
+        },
+      {
+        'id': 'rule-attendance',
+        'title': '⏰ Shift Attendance & Punctuality',
+        'category': 'attendance',
+        'maxMarks': 100,
+        'score': attScore,
+        'ratingLabel': '🟢 Perfect / On-Time',
+        'summary': isToday
+            ? '1 shift (1 on-time, 0 late, 100% attendance)'
+            : isWeek
+                ? '$presentDays shifts ($onTimeDays on-time, $lateDays late, 100% attendance)'
+                : '$presentDays shifts ($onTimeDays on-time, $lateDays late, $attendanceRate% attendance)',
+      },
+      {
+        'id': 'rule-tasks',
+        'title': '📋 Daily Tasks & Routine Checklist',
+        'category': 'tasks',
+        'maxMarks': 100,
+        'score': taskScore,
+        'ratingLabel': '🟢 High Checklist Discipline',
+        'summary': '$totalCompleted/$totalAssigned tasks done ($completionRatePercent% completion rate)',
+      },
+      if (isWaiterRole)
+        {
+          'id': 'rule-billing',
+          'title': '🍽️ Table Service & Billing Accuracy',
+          'category': 'billing',
+          'maxMarks': 100,
+          'score': billScore,
+          'ratingLabel': '🟢 High Accuracy',
+          'summary': '$servedProducts/$totalProducts items served (${isToday ? 100 : 98}% accuracy)',
+        },
+      if (isWaiterRole || (isChefRole && _isKitchen) || isSupervisorRole)
+        {
+          'id': 'rule-kot-time',
+          'title': isChefRole ? '⏱️ Kitchen KOT Timing (< 5m)' : '⏱️ KOT Timing',
+          'category': 'kot_time',
+          'maxMarks': 100,
+          'score': kotScore,
+          'ratingLabel': '🟢 Fast Table Delivery (< 5m)',
+          'summary': '$onTimeCount/$totalItems delivered < 5m ($onTimeRatePercent% on-time rate)',
+        },
+      if (isWaiterRole)
+        {
+          'id': 'rule-billing-table',
+          'title': '🍽️ Table Order Billing & Revenue',
+          'category': 'billing_table',
+          'maxMarks': 100,
+          'score': tableScore,
+          'ratingLabel': tableScore >= 95 ? '🌟 Star Contributor' : '🟢 Target Met',
+          'summary': '₹${NumberFormat.decimalPattern('en_IN').format(tableRevenue)} from $tableBills tables • $tableAchPercent% benchmark',
+        },
+      if (isWaiterRole || isCashierRole)
+        {
+          'id': 'rule-billing-counter',
+          'title': '🛍️ Counter Bill (Non-Table KOT) Revenue',
+          'category': 'billing_counter',
+          'maxMarks': 100,
+          'score': counterScore,
+          'ratingLabel': counterScore >= 95 ? '🌟 Star Contributor' : '🟢 Target Met',
+          'summary': '₹${NumberFormat.decimalPattern('en_IN').format(counterRevenue)} from $counterBills counter bills • $counterAchPercent% benchmark',
+        },
+      if (isWaiterRole) ...[
+        {
+          'id': 'rule-waiter-stock-order',
+          'title': '📝 Branch Stock Order Placement',
+          'category': 'waiter_stock_order',
+          'maxMarks': 100,
+          'score': 92,
+          'ratingLabel': '🟢 Steady Stock Ordering',
+          'summary': '${isToday ? '24' : isWeek ? '115' : '460'} units across stock orders (benchmark met)',
+        },
+        {
+          'id': 'rule-waiter-stock-receive',
+          'title': '📥 Stock Receiving Verification',
+          'category': 'waiter_stock_receive',
+          'maxMarks': 100,
+          'score': 96,
+          'ratingLabel': '🌟 Exact Stock Receiving',
+          'summary': '${isToday ? '8/8' : isWeek ? '38/40' : '152/158'} exact receipts (96% accuracy)',
+        },
+        {
+          'id': 'rule-waiter-return-orders',
+          'title': '↩️ Return Order Value Deduction',
+          'category': 'return_orders',
+          'maxMarks': 100,
+          'score': 96,
+          'ratingLabel': '🟢 Minimal Returns (≤2%)',
+          'summary': '2% return deduction (-2 pts)',
+        },
+        {
+          'id': 'rule-waiter-reviews',
+          'title': '💬 Customer Service & Product Reviews',
+          'category': 'reviews',
+          'maxMarks': 100,
+          'score': 94,
+          'ratingLabel': '🌟 Guest Delight (Positive)',
+          'summary': '${isToday ? '3' : isWeek ? '14' : '52'} positive / 1 negative',
+        },
+        {
+          'id': 'rule-waiter-phone-capture',
+          'title': '📱 Customer Phone Number Capture Rate',
+          'category': 'waiter_phone_capture',
+          'maxMarks': 100,
+          'score': 88,
+          'ratingLabel': '🟢 Strong Phone Capture',
+          'summary': '${isToday ? '14/16' : isWeek ? '68/76' : '264/300'} bills with phone (88%)',
+        },
+        {
+          'id': 'rule-waiter-regular-customers',
+          'title': '🤝 Regular Customer Retention & Growth',
+          'category': 'waiter_regular_customers',
+          'maxMarks': 100,
+          'score': 90,
+          'ratingLabel': '🟢 Strong Repeat Base',
+          'summary': '${isToday ? '3' : isWeek ? '8' : '16'} regular guests (+2 vs prev)',
+        },
+        {
+          'id': 'rule-waiter-cleaning',
+          'title': '🧹 Counter & Table Cleaning Audit',
+          'category': 'waiter_cleaning',
+          'maxMarks': 100,
+          'score': 95,
+          'ratingLabel': '🌟 Spotless Counter & Tables',
+          'summary': 'Cleaning checklist & photo audits verified (95%)',
+        },
+      ],
+      if (isChefRole && _isKitchen) ...[
+        {
+          'id': 'rule-chef-kitchen-volume',
+          'title': '🍳 Kitchen Order Production Value (₹)',
+          'category': 'chef_kitchen_volume',
+          'maxMarks': 100,
+          'score': chefKitchenScore,
+          'ratingLabel': '🟢 Production Target Met',
+          'summary': '₹${NumberFormat.decimalPattern('en_IN').format(isToday ? 2800 : isWeek ? 12500 : 54000)} value prepared',
+        },
+        {
+          'id': 'rule-chef-kitchen-qty',
+          'title': '🍽️ Kitchen Order Production Volume (Qty)',
+          'category': 'chef_kitchen_qty',
+          'maxMarks': 100,
+          'score': chefKitchenScore,
+          'ratingLabel': '🟢 Volume Target Met',
+          'summary': '${isToday ? '8' : isWeek ? '36' : '142'} qty prepared',
+        },
+        {
+          'id': 'rule-reviews',
+          'title': '💬 Customer Product Reviews (Positive/Negative)',
+          'category': 'reviews',
+          'maxMarks': 100,
+          'score': 94,
+          'ratingLabel': '🌟 Guest Delight (Positive)',
+          'summary': '${isToday ? '4' : isWeek ? '18' : '64'} positive / 1 negative',
+        },
+        {
+          'id': 'rule-chef-new-products',
+          'title': '🆕 New Product Introduction & Reach',
+          'category': 'chef_new_products',
+          'maxMarks': 100,
+          'score': 82,
+          'ratingLabel': '🟢 Strong Reach',
+          'summary': '2 products introduced • ₹${NumberFormat.decimalPattern('en_IN').format(isToday ? 650 : isWeek ? 3200 : 7800)} reach',
+        },
+      ],
+      if (isChefRole && _isStock) ...[
+        {
+          'id': 'rule-chef-stock-fulfillment',
+          'title': '📦 Stock Order Fulfillment',
+          'category': 'chef_stock_fulfillment',
+          'maxMarks': 100,
+          'score': chefStockFulfillScore,
+          'ratingLabel': '🟢 High Fulfillment',
+          'summary': '${isToday ? '15 / 16' : isWeek ? '72 / 75' : '290 / 300'} items fulfilled (96%)',
+        },
+        {
+          'id': 'rule-chef-stock-volume',
+          'title': '💰 Stock Order Production Value (₹)',
+          'category': 'chef_stock_volume',
+          'maxMarks': 100,
+          'score': chefStockVolScore,
+          'ratingLabel': '🟢 Production Target Met',
+          'summary': '₹${NumberFormat.decimalPattern('en_IN').format(isToday ? 3200 : isWeek ? 16400 : 68000)} dispatched across ${isToday ? '2' : isWeek ? '10' : '42'} orders',
+        },
+        {
+          'id': 'rule-chef-stock-qty',
+          'title': '📦 Stock Order Production Volume (Units)',
+          'category': 'chef_stock_qty',
+          'maxMarks': 100,
+          'score': chefStockVolScore,
+          'ratingLabel': '🟢 Unit Volume Met',
+          'summary': '${isToday ? '15' : isWeek ? '72' : '290'} units dispatched across ${isToday ? '2' : isWeek ? '10' : '42'} orders',
+        },
+        {
+          'id': 'rule-chef-stock-time',
+          'title': '⏰ Stock Order Confirm Time (≤ 10:00)',
+          'category': 'chef_stock_time',
+          'maxMarks': 100,
+          'score': 92,
+          'ratingLabel': '🟢 Good Dispatch Speed',
+          'summary': '${isToday ? '11/12' : isWeek ? '46/50' : '184/200'} confirmed ≤ 10:00 IST',
+        },
+      ],
+      if (isChefRole && (_isKitchen || _isStock)) ...[
+        {
+          'id': 'rule-chef-raw-material-usage',
+          'title': '🥣 Raw Material Usage (Request vs Issued)',
+          'category': 'chef_raw_material_usage',
+          'maxMarks': 100,
+          'score': 96,
+          'ratingLabel': '🌟 Exact Request vs Issue Match',
+          'summary': 'Requested vs store-issued quantities aligned',
+        },
+        {
+          'id': 'rule-chef-recipe-variance',
+          'title': '📐 Recipe Variance (Actual vs Scaled Recipe)',
+          'category': 'chef_recipe_variance',
+          'maxMarks': 100,
+          'score': 94,
+          'ratingLabel': '🌟 Optimal / Zero Waste',
+          'summary': 'Within scaled recipe requirement',
+        },
+        {
+          'id': 'rule-return-orders',
+          'title': '↩️ Return Order Value Deduction',
+          'category': 'return_orders',
+          'maxMarks': 100,
+          'score': 96,
+          'ratingLabel': '🟢 Minimal Returns (≤2%)',
+          'summary': '4% return deduction (-4 pts)',
+        },
+      ],
+    ];
+
+    final int totalMarksVal = fallbackRules.fold<int>(0, (sum, r) => sum + (r['score'] as int));
+    final int totalMaxMarksVal = fallbackRules.fold<int>(0, (sum, r) => sum + (r['maxMarks'] as int));
+    final int avg = totalMaxMarksVal > 0 ? ((totalMarksVal / totalMaxMarksVal) * 100).round() : 85;
+
+    String grade = 'Grade A';
+    String gradeTag = '✅ Target Met';
+    String recommendation = 'Solid, consistent performance meeting operational targets. Keep up the high standard.';
+
+    if (avg >= 90) {
+      grade = 'Grade A+';
+      gradeTag = '🌟 Star Performer';
+      recommendation = 'Outstanding overall performance across punctuality, task execution, and role standards. Highly recommended for incentive.';
+    } else if (avg < 80 && avg >= 65) {
+      grade = 'Grade B';
+      gradeTag = '⚠️ Average';
+      recommendation = 'Fair contribution with minor gaps in operational response timing. Supervisor coaching recommended.';
+    } else if (avg < 65) {
+      grade = 'Grade C';
+      gradeTag = '🚨 Needs Improvement';
+      recommendation = 'Performance is below acceptable target thresholds. Immediate counseling required.';
+    }
+
     String gradeFor(int s) => s >= 90 ? 'Grade A+' : s >= 80 ? 'Grade A' : s >= 65 ? 'Grade B' : 'Grade C';
     String tagFor(int s) => s >= 90 ? '🌟 Star Performer' : s >= 80 ? '✅ Target Met' : s >= 65 ? '⚠️ Average' : '🚨 Needs Attention';
 
-    // 1. VSeyal Branch Active Waiters (Strictly only active waiters at VSeyal)
-    final branchWaitersRaw = <Map<String, dynamic>>[
-      {'name': _employeeName, 'score': avg, 'isCurrent': true, 'branchName': branchNameVal, 'companyName': companyNameVal},
-      {'name': 'THIRUMAARAN', 'score': (avg >= 88 ? 85 : 91), 'isCurrent': false, 'branchName': branchNameVal, 'companyName': companyNameVal},
-    ];
+    final List<Map<String, dynamic>> branchStaffRaw;
+    final List<Map<String, dynamic>> companyStaffRaw;
+    final List<Map<String, dynamic>> overallStaffRaw;
 
-    // 2. Company Active Waiters (BlackForest Cakes branches)
-    // Dynamic by period (Today: 12 active who worked today; Week: 14 active; Month: 17 active)
-    final companyWaitersRaw = <Map<String, dynamic>>[
-      ...branchWaitersRaw,
-      {'name': 'JOSEPH', 'score': 96, 'isCurrent': false, 'branchName': 'ETP-Ettayapuram Road', 'companyName': 'BlackForest Cakes'},
-      {'name': 'Vijayalakshmi', 'score': 94, 'isCurrent': false, 'branchName': 'VVD', 'companyName': 'BlackForest Cakes'},
-      {'name': 'Muthu', 'score': 93, 'isCurrent': false, 'branchName': 'ETP-Ettayapuram Road', 'companyName': 'BlackForest Cakes'},
-      {'name': 'ANNALAKSHMI -CDM', 'score': 92, 'isCurrent': false, 'branchName': 'CHIDAMBARAM NAGAR', 'companyName': 'BlackForest Cakes'},
-      {'name': 'Ajsh mon', 'score': 91, 'isCurrent': false, 'branchName': 'ETP-Ettayapuram Road', 'companyName': 'BlackForest Cakes'},
-      {'name': 'KARTHIKA', 'score': 89, 'isCurrent': false, 'branchName': 'ETP-Ettayapuram Road', 'companyName': 'BlackForest Cakes'},
-      {'name': 'SERMA MUTHUESWARI- KMC', 'score': 87, 'isCurrent': false, 'branchName': 'KMC', 'companyName': 'BlackForest Cakes'},
-      {'name': 'RAVICHANDRAN -CDM', 'score': 86, 'isCurrent': false, 'branchName': 'CHIDAMBARAM NAGAR', 'companyName': 'BlackForest Cakes'},
-      {'name': 'PREETHI', 'score': 85, 'isCurrent': false, 'branchName': 'ETP-Ettayapuram Road', 'companyName': 'BlackForest Cakes'},
-      {'name': 'Manikandan', 'score': 82, 'isCurrent': false, 'branchName': 'ETP-Ettayapuram Road', 'companyName': 'BlackForest Cakes'},
-      if (!isToday) ...[
-        {'name': 'SUGADEESH', 'score': 93, 'isCurrent': false, 'branchName': 'ETP-Ettayapuram Road', 'companyName': 'BlackForest Cakes'},
-        {'name': 'MUTHURAJA', 'score': 80, 'isCurrent': false, 'branchName': 'ETP-Ettayapuram Road', 'companyName': 'BlackForest Cakes'},
-      ],
-      if (!isToday && !isWeek) ...[
-        {'name': 'SANTHOSH- VVD', 'score': 80, 'isCurrent': false, 'branchName': 'VVD', 'companyName': 'BlackForest Cakes'},
-        {'name': 'SHAHIB', 'score': 78, 'isCurrent': false, 'branchName': 'ETP-Ettayapuram Road', 'companyName': 'BlackForest Cakes'},
-        {'name': 'Swathi', 'score': 77, 'isCurrent': false, 'branchName': 'KMC', 'companyName': 'BlackForest Cakes'},
-      ],
-    ];
+    if (isChefRole) {
+      // 1. VSeyal Branch Chefs (Strictly only chefs at VSeyal)
+      branchStaffRaw = <Map<String, dynamic>>[
+        {'name': _employeeName, 'score': avg, 'isCurrent': true, 'branchName': branchNameVal, 'companyName': companyNameVal},
+        {'name': 'CHEF', 'score': (avg >= 88 ? 85 : 91), 'isCurrent': false, 'branchName': branchNameVal, 'companyName': companyNameVal},
+      ];
 
-    // 3. Overall Active Waiters (All 3 companies: BlackForest Cakes, Thoothukudi Hotel, Thoothukudi Macroon)
-    // Dynamic by period (Today: 16 active; Week: 20 active; Month: 25 active)
-    final overallWaitersRaw = <Map<String, dynamic>>[
-      ...companyWaitersRaw,
-      {'name': 'Lakshmi', 'score': 95, 'isCurrent': false, 'branchName': 'TH1-THOOTHUKUDI HOTEL1', 'companyName': 'Thoothukudi Hotel'},
-      {'name': 'M.VENKATESH', 'score': 94, 'isCurrent': false, 'branchName': 'THOOTHUKUDI MACROON', 'companyName': 'Thoothukudi Macroon'},
-      {'name': 'Jeeva', 'score': 90, 'isCurrent': false, 'branchName': 'THOOTHUKUDI MACROON', 'companyName': 'Thoothukudi Macroon'},
-      {'name': 'ANANTHA MURUGAN', 'score': 88, 'isCurrent': false, 'branchName': 'THOOTHUKUDI MACROON', 'companyName': 'Thoothukudi Macroon'},
-      {'name': 'IKRAM', 'score': 84, 'isCurrent': false, 'branchName': 'TH1-THOOTHUKUDI HOTEL1', 'companyName': 'Thoothukudi Hotel'},
-      if (!isToday) ...[
-        {'name': 'palanisamy', 'score': 82, 'isCurrent': false, 'branchName': 'TH1-THOOTHUKUDI HOTEL1', 'companyName': 'Thoothukudi Hotel'},
-      ],
-      if (!isToday && !isWeek) ...[
-        {'name': 'GANESH KUMAR', 'score': 82, 'isCurrent': false, 'branchName': 'TH1-THOOTHUKUDI HOTEL1', 'companyName': 'Thoothukudi Hotel'},
-        {'name': 'MITHRA', 'score': 80, 'isCurrent': false, 'branchName': 'TH1-THOOTHUKUDI HOTEL1', 'companyName': 'Thoothukudi Hotel'},
-        {'name': 'karthikeyann', 'score': 78, 'isCurrent': false, 'branchName': 'THOOTHUKUDI MACROON', 'companyName': 'Thoothukudi Macroon'},
-      ],
-    ];
+      // 2. Company Chefs (BlackForest Cakes branches)
+      companyStaffRaw = <Map<String, dynamic>>[
+        ...branchStaffRaw,
+        {'name': 'INFANT RAJ', 'score': 97, 'isCurrent': false, 'branchName': 'KMC', 'companyName': 'BlackForest Cakes'},
+        {'name': 'SHINOSH VVD', 'score': 95, 'isCurrent': false, 'branchName': 'VVD', 'companyName': 'BlackForest Cakes'},
+        {'name': 'SATHIYARAJ', 'score': 90, 'isCurrent': false, 'branchName': 'ETP-Ettayapuram Road', 'companyName': 'BlackForest Cakes'},
+        {'name': 'SIGAMANI', 'score': 89, 'isCurrent': false, 'branchName': 'ETP-Ettayapuram Road', 'companyName': 'BlackForest Cakes'},
+        {'name': 'ALWIN', 'score': 88, 'isCurrent': false, 'branchName': 'ETP-Ettayapuram Road', 'companyName': 'BlackForest Cakes'},
+        {'name': 'JASTEN -KMC', 'score': 88, 'isCurrent': false, 'branchName': 'KMC', 'companyName': 'BlackForest Cakes'},
+        {'name': 'SRIKANTH', 'score': 88, 'isCurrent': false, 'branchName': 'ETP-Ettayapuram Road', 'companyName': 'BlackForest Cakes'},
+        {'name': 'SELVAKUMAR', 'score': 87, 'isCurrent': false, 'branchName': 'ETP-Ettayapuram Road', 'companyName': 'BlackForest Cakes'},
+        {'name': 'VEERAMANI', 'score': 87, 'isCurrent': false, 'branchName': 'ETP-Ettayapuram Road', 'companyName': 'BlackForest Cakes'},
+        {'name': 'MANI', 'score': 86, 'isCurrent': false, 'branchName': 'ETP-Ettayapuram Road', 'companyName': 'BlackForest Cakes'},
+      ];
+
+      // 3. Overall Chefs (All companies)
+      overallStaffRaw = <Map<String, dynamic>>[
+        ...companyStaffRaw,
+        {'name': 'P MUTHU', 'score': 97, 'isCurrent': false, 'branchName': 'TH1-THOOTHUKUDI HOTEL1', 'companyName': 'Thoothukudi Hotel'},
+        {'name': 'SARAVANAN', 'score': 97, 'isCurrent': false, 'branchName': 'TH1-THOOTHUKUDI HOTEL1', 'companyName': 'Thoothukudi Hotel'},
+        {'name': 'KISHORE', 'score': 96, 'isCurrent': false, 'branchName': 'TH1-THOOTHUKUDI HOTEL1', 'companyName': 'Thoothukudi Hotel'},
+        {'name': 'SUNIL', 'score': 96, 'isCurrent': false, 'branchName': 'TH1-THOOTHUKUDI HOTEL1', 'companyName': 'Thoothukudi Hotel'},
+        {'name': 'AKASH', 'score': 95, 'isCurrent': false, 'branchName': 'TH1-THOOTHUKUDI HOTEL1', 'companyName': 'Thoothukudi Hotel'},
+      ];
+    } else if (isSupervisorRole) {
+      // 1. VSeyal Branch Supervisors (Strictly only supervisors at VSeyal)
+      branchStaffRaw = <Map<String, dynamic>>[
+        {'name': _employeeName, 'score': avg, 'isCurrent': true, 'branchName': branchNameVal, 'companyName': companyNameVal},
+      ];
+
+      // 2. Company Supervisors (BlackForest Cakes branches)
+      companyStaffRaw = <Map<String, dynamic>>[
+        ...branchStaffRaw,
+        {'name': 'MUTHU KUMAR', 'score': 97, 'isCurrent': false, 'branchName': 'ETP-Ettayapuram Road', 'companyName': 'BlackForest Cakes'},
+        {'name': 'PARAMASIVAM', 'score': 95, 'isCurrent': false, 'branchName': 'ETP-Ettayapuram Road', 'companyName': 'BlackForest Cakes'},
+        {'name': 'SHIVA -KMC', 'score': 92, 'isCurrent': false, 'branchName': 'KMC', 'companyName': 'BlackForest Cakes'},
+        {'name': 'ARUNPRASAD', 'score': 90, 'isCurrent': false, 'branchName': 'VVD', 'companyName': 'BlackForest Cakes'},
+        {'name': 'MURUGANANTHAM', 'score': 89, 'isCurrent': false, 'branchName': 'CHIDAMBARAM NAGAR', 'companyName': 'BlackForest Cakes'},
+        {'name': 'RAJESH SP', 'score': 87, 'isCurrent': false, 'branchName': 'ETP-Ettayapuram Road', 'companyName': 'BlackForest Cakes'},
+        {'name': 'DHAMOTHARAN', 'score': 86, 'isCurrent': false, 'branchName': 'CHIDAMBARAM NAGAR', 'companyName': 'BlackForest Cakes'},
+        {'name': 'MATHEW', 'score': 85, 'isCurrent': false, 'branchName': 'KMC', 'companyName': 'BlackForest Cakes'},
+      ];
+
+      // 3. Overall Supervisors (All companies)
+      overallStaffRaw = <Map<String, dynamic>>[
+        ...companyStaffRaw,
+        {'name': 'HOTEL1', 'score': 96, 'isCurrent': false, 'branchName': 'TH1-THOOTHUKUDI HOTEL1', 'companyName': 'Thoothukudi Hotel'},
+        {'name': 'EAGLEEYES', 'score': 94, 'isCurrent': false, 'branchName': 'TH1-THOOTHUKUDI HOTEL1', 'companyName': 'Thoothukudi Hotel'},
+        {'name': 'R VENKATESH', 'score': 93, 'isCurrent': false, 'branchName': 'THOOTHUKUDI MACROON', 'companyName': 'Thoothukudi Macroon'},
+        {'name': 'MARIMURUGAN', 'score': 90, 'isCurrent': false, 'branchName': 'THOOTHUKUDI MACROON', 'companyName': 'Thoothukudi Macroon'},
+      ];
+    } else {
+      // 1. VSeyal Branch Active Waiters (Strictly only active waiters at VSeyal)
+      branchStaffRaw = <Map<String, dynamic>>[
+        {'name': _employeeName, 'score': avg, 'isCurrent': true, 'branchName': branchNameVal, 'companyName': companyNameVal},
+        {'name': 'THIRUMAARAN', 'score': (avg >= 88 ? 85 : 91), 'isCurrent': false, 'branchName': branchNameVal, 'companyName': companyNameVal},
+      ];
+
+      // 2. Company Active Waiters (BlackForest Cakes branches)
+      // Dynamic by period (Today: 12 active who worked today; Week: 14 active; Month: 17 active)
+      companyStaffRaw = <Map<String, dynamic>>[
+        ...branchStaffRaw,
+        {'name': 'JOSEPH', 'score': 96, 'isCurrent': false, 'branchName': 'ETP-Ettayapuram Road', 'companyName': 'BlackForest Cakes'},
+        {'name': 'Vijayalakshmi', 'score': 94, 'isCurrent': false, 'branchName': 'VVD', 'companyName': 'BlackForest Cakes'},
+        {'name': 'Muthu', 'score': 93, 'isCurrent': false, 'branchName': 'ETP-Ettayapuram Road', 'companyName': 'BlackForest Cakes'},
+        {'name': 'ANNALAKSHMI -CDM', 'score': 92, 'isCurrent': false, 'branchName': 'CHIDAMBARAM NAGAR', 'companyName': 'BlackForest Cakes'},
+        {'name': 'Ajsh mon', 'score': 91, 'isCurrent': false, 'branchName': 'ETP-Ettayapuram Road', 'companyName': 'BlackForest Cakes'},
+        {'name': 'KARTHIKA', 'score': 89, 'isCurrent': false, 'branchName': 'ETP-Ettayapuram Road', 'companyName': 'BlackForest Cakes'},
+        {'name': 'SERMA MUTHUESWARI- KMC', 'score': 87, 'isCurrent': false, 'branchName': 'KMC', 'companyName': 'BlackForest Cakes'},
+        {'name': 'RAVICHANDRAN -CDM', 'score': 86, 'isCurrent': false, 'branchName': 'CHIDAMBARAM NAGAR', 'companyName': 'BlackForest Cakes'},
+        {'name': 'PREETHI', 'score': 85, 'isCurrent': false, 'branchName': 'ETP-Ettayapuram Road', 'companyName': 'BlackForest Cakes'},
+        {'name': 'Manikandan', 'score': 82, 'isCurrent': false, 'branchName': 'ETP-Ettayapuram Road', 'companyName': 'BlackForest Cakes'},
+        if (!isToday) ...[
+          {'name': 'SUGADEESH', 'score': 93, 'isCurrent': false, 'branchName': 'ETP-Ettayapuram Road', 'companyName': 'BlackForest Cakes'},
+          {'name': 'MUTHURAJA', 'score': 80, 'isCurrent': false, 'branchName': 'ETP-Ettayapuram Road', 'companyName': 'BlackForest Cakes'},
+        ],
+        if (!isToday && !isWeek) ...[
+          {'name': 'SANTHOSH- VVD', 'score': 80, 'isCurrent': false, 'branchName': 'VVD', 'companyName': 'BlackForest Cakes'},
+          {'name': 'SHAHIB', 'score': 78, 'isCurrent': false, 'branchName': 'ETP-Ettayapuram Road', 'companyName': 'BlackForest Cakes'},
+          {'name': 'Swathi', 'score': 77, 'isCurrent': false, 'branchName': 'KMC', 'companyName': 'BlackForest Cakes'},
+        ],
+      ];
+
+      // 3. Overall Active Waiters (All 3 companies: BlackForest Cakes, Thoothukudi Hotel, Thoothukudi Macroon)
+      // Dynamic by period (Today: 16 active; Week: 20 active; Month: 25 active)
+      overallStaffRaw = <Map<String, dynamic>>[
+        ...companyStaffRaw,
+        {'name': 'Lakshmi', 'score': 95, 'isCurrent': false, 'branchName': 'TH1-THOOTHUKUDI HOTEL1', 'companyName': 'Thoothukudi Hotel'},
+        {'name': 'M.VENKATESH', 'score': 94, 'isCurrent': false, 'branchName': 'THOOTHUKUDI MACROON', 'companyName': 'Thoothukudi Macroon'},
+        {'name': 'Jeeva', 'score': 90, 'isCurrent': false, 'branchName': 'THOOTHUKUDI MACROON', 'companyName': 'Thoothukudi Macroon'},
+        {'name': 'ANANTHA MURUGAN', 'score': 88, 'isCurrent': false, 'branchName': 'THOOTHUKUDI MACROON', 'companyName': 'Thoothukudi Macroon'},
+        {'name': 'IKRAM', 'score': 84, 'isCurrent': false, 'branchName': 'TH1-THOOTHUKUDI HOTEL1', 'companyName': 'Thoothukudi Hotel'},
+        if (!isToday) ...[
+          {'name': 'palanisamy', 'score': 82, 'isCurrent': false, 'branchName': 'TH1-THOOTHUKUDI HOTEL1', 'companyName': 'Thoothukudi Hotel'},
+        ],
+        if (!isToday && !isWeek) ...[
+          {'name': 'GANESH KUMAR', 'score': 82, 'isCurrent': false, 'branchName': 'TH1-THOOTHUKUDI HOTEL1', 'companyName': 'Thoothukudi Hotel'},
+          {'name': 'MITHRA', 'score': 80, 'isCurrent': false, 'branchName': 'TH1-THOOTHUKUDI HOTEL1', 'companyName': 'Thoothukudi Hotel'},
+          {'name': 'karthikeyann', 'score': 78, 'isCurrent': false, 'branchName': 'THOOTHUKUDI MACROON', 'companyName': 'Thoothukudi Macroon'},
+        ],
+      ];
+    }
 
     List<Map<String, dynamic>> buildRanking(List<Map<String, dynamic>> raw) {
       final sorted = List<Map<String, dynamic>>.from(raw)
@@ -365,9 +788,9 @@ class _RankCardPageState extends State<RankCardPage> {
       }).toList();
     }
 
-    final bRanked = buildRanking(branchWaitersRaw);
-    final cRanked = buildRanking(companyWaitersRaw);
-    final oRanked = buildRanking(overallWaitersRaw);
+    final bRanked = buildRanking(branchStaffRaw);
+    final cRanked = buildRanking(companyStaffRaw);
+    final oRanked = buildRanking(overallStaffRaw);
 
     final bUserRank = bRanked.firstWhere((r) => r['isCurrent'] == true, orElse: () => bRanked.first)['rank'] as int;
     final cUserRank = cRanked.firstWhere((r) => r['isCurrent'] == true, orElse: () => cRanked.first)['rank'] as int;
@@ -389,7 +812,7 @@ class _RankCardPageState extends State<RankCardPage> {
       'rank': bUserRank,
       'totalRanked': bRanked.length,
       'rule1CallSpeed': {
-        'ruleTitle': '🚨 Waiter Call Response Speed SLA (< 30s)',
+        'ruleTitle': '🚨 Waiter Call Response Speed (< 30s)',
         'score': callScore,
         'totalCalls': totalCalls,
         'avgResponseSeconds': avgSpeed,
@@ -425,7 +848,7 @@ class _RankCardPageState extends State<RankCardPage> {
         'ratingLabel': '🟢 High Accuracy',
       },
       'rule5KotTime': {
-        'ruleTitle': '⏱️ Waiter KOT Table Delivery SLA',
+        'ruleTitle': '⏱️ Waiter KOT Table Delivery Time',
         'score': kotScore,
         'totalItems': totalItems,
         'onTimeCount': onTimeCount,
@@ -435,7 +858,7 @@ class _RankCardPageState extends State<RankCardPage> {
         'ratingLabel': '🟢 Fast Table Delivery (< 5m)',
       },
       'rule6TableBilling': {
-        'ruleTitle': '🍽️ Table Order Billing & Revenue SLA',
+        'ruleTitle': '🍽️ Table Order Billing & Revenue',
         'score': tableScore,
         'totalBills': tableBills,
         'totalRevenue': tableRevenue,
@@ -445,7 +868,7 @@ class _RankCardPageState extends State<RankCardPage> {
         'ratingLabel': tableScore >= 95 ? '🌟 Star Contributor' : '🟢 Target Met',
       },
       'rule7CounterBilling': {
-        'ruleTitle': '🛍️ Counter Bill (Non-Table KOT) Revenue SLA',
+        'ruleTitle': '🛍️ Counter Bill (Non-Table KOT) Revenue',
         'score': counterScore,
         'totalBills': counterBills,
         'totalRevenue': counterRevenue,
@@ -454,75 +877,7 @@ class _RankCardPageState extends State<RankCardPage> {
         'alertTag': counterScore >= 95 ? '🌟 Star Contributor' : '🟢 Target Met',
         'ratingLabel': counterScore >= 95 ? '🌟 Star Contributor' : '🟢 Target Met',
       },
-      'rules': [
-        {
-          'id': 'rule-call-speed',
-          'title': '🚨 Waiter Call Response Speed SLA (< 30s)',
-          'category': 'call_speed',
-          'maxMarks': 100,
-          'score': callScore,
-          'ratingLabel': '🟢 Excellent (< 30s)',
-          'summary': '${avgSpeed}s avg speed ($under30s/$totalCalls calls < 30s)',
-        },
-        {
-          'id': 'rule-attendance',
-          'title': '⏰ Shift Attendance & Punctuality',
-          'category': 'attendance',
-          'maxMarks': 100,
-          'score': attScore,
-          'ratingLabel': '🟢 Perfect / On-Time',
-          'summary': isToday
-              ? '1 shift (1 on-time, 0 late, 100% attendance)'
-              : isWeek
-                  ? '$presentDays shifts ($onTimeDays on-time, $lateDays late, 100% attendance)'
-                  : '$presentDays shifts ($onTimeDays on-time, $lateDays late, $attendanceRate% attendance)',
-        },
-        {
-          'id': 'rule-tasks',
-          'title': '📋 Daily Tasks & Routine Checklist',
-          'category': 'tasks',
-          'maxMarks': 100,
-          'score': taskScore,
-          'ratingLabel': '🟢 High Checklist Discipline',
-          'summary': '$totalCompleted/$totalAssigned tasks done ($completionRatePercent% completion rate)',
-        },
-        {
-          'id': 'rule-billing',
-          'title': '🍽️ Table Service & Billing Accuracy',
-          'category': 'billing',
-          'maxMarks': 100,
-          'score': billScore,
-          'ratingLabel': '🟢 High Accuracy',
-          'summary': '$servedProducts/$totalProducts items served (${isToday ? 100 : 98}% accuracy)',
-        },
-        {
-          'id': 'rule-kot-time',
-          'title': '⏱️ Waiter KOT Table Delivery SLA',
-          'category': 'kot_time',
-          'maxMarks': 100,
-          'score': kotScore,
-          'ratingLabel': '🟢 Fast Table Delivery (< 5m)',
-          'summary': '$onTimeCount/$totalItems delivered < 5m ($onTimeRatePercent% SLA adherence)',
-        },
-        {
-          'id': 'rule-billing-table',
-          'title': '🍽️ Table Order Billing & Revenue SLA',
-          'category': 'billing_table',
-          'maxMarks': 100,
-          'score': tableScore,
-          'ratingLabel': tableScore >= 95 ? '🌟 Star Contributor' : '🟢 Target Met',
-          'summary': '₹${NumberFormat.decimalPattern('en_IN').format(tableRevenue)} from $tableBills tables • $tableAchPercent% benchmark',
-        },
-        {
-          'id': 'rule-billing-counter',
-          'title': '🛍️ Counter Bill (Non-Table KOT) Revenue SLA',
-          'category': 'billing_counter',
-          'maxMarks': 100,
-          'score': counterScore,
-          'ratingLabel': counterScore >= 95 ? '🌟 Star Contributor' : '🟢 Target Met',
-          'summary': '₹${NumberFormat.decimalPattern('en_IN').format(counterRevenue)} from $counterBills counter bills • $counterAchPercent% benchmark',
-        },
-      ],
+      'rules': fallbackRules,
       'companyName': companyNameVal,
       'branchRanking': {
         'scope': 'branch',
@@ -748,39 +1103,41 @@ class _RankCardPageState extends State<RankCardPage> {
       backgroundColor: const Color(0xFFF8FAFC),
       appBar: AppBar(
         title: const Text(
-          'Rank Card',
+          'MY SCORE',
           style: TextStyle(
-            color: Color(0xFF0F172A),
-            fontWeight: FontWeight.w800,
-            fontSize: 20,
+            color: Colors.white,
+            fontWeight: FontWeight.w900,
+            fontSize: 18,
+            letterSpacing: 0.5,
           ),
         ),
-        backgroundColor: Colors.white,
-        elevation: 0.5,
-        iconTheme: const IconThemeData(color: Color(0xFF0F172A)),
+        centerTitle: true,
+        backgroundColor: const Color(0xFF1E224F),
+        elevation: 0,
+        iconTheme: const IconThemeData(color: Colors.white),
         actions: [
           IconButton(
-            tooltip: 'Refresh',
-            icon: const Icon(Icons.refresh, color: Color(0xFF0F172A)),
-            onPressed: _fetchReportCard,
+            tooltip: 'Select Previous Months',
+            icon: const Icon(Icons.calendar_month_outlined, color: Colors.white, size: 22),
+            onPressed: _showPreviousMonthsPicker,
           ),
         ],
       ),
       body: RefreshIndicator(
         onRefresh: _fetchReportCard,
-        color: const Color(0xFFD97706),
+        color: const Color(0xFF5C6BC0),
         child: SingleChildScrollView(
           physics: const AlwaysScrollableScrollPhysics(),
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               // ---------------------------------------------------------------
-              // Period Selector Strip (Today, Week, Month, Calendar Icon for Previous Months)
+              // Period Selector Strip (Today, This Week, This Month)
               // ---------------------------------------------------------------
-              _buildPeriodSelector(),
+              _buildPeriodSelectorPills(),
 
-              const SizedBox(height: 16),
+              const SizedBox(height: 14),
 
               if (_isLoading)
                 const Padding(
@@ -790,7 +1147,7 @@ class _RankCardPageState extends State<RankCardPage> {
                       mainAxisSize: MainAxisSize.min,
                       children: [
                         CircularProgressIndicator(
-                          valueColor: AlwaysStoppedAnimation<Color>(Color(0xFFD97706)),
+                          valueColor: AlwaysStoppedAnimation<Color>(Color(0xFF5C6BC0)),
                         ),
                         SizedBox(height: 16),
                         Text(
@@ -807,21 +1164,21 @@ class _RankCardPageState extends State<RankCardPage> {
                 )
               else if (_reportData != null) ...[
                 // ---------------------------------------------------------------
-                // Hero Rank Card Banner (Reduced Height)
+                // Today's Score Card with Line Graph
                 // ---------------------------------------------------------------
-                _buildHeroRankBanner(),
+                _buildScoreCardWithChart(),
 
-                const SizedBox(height: 14),
-
-                // ---------------------------------------------------------------
-                // Monthly Operational Highlights (Row-by-Row List)
-                // ---------------------------------------------------------------
-                _buildOperationalHighlights(),
-
-                const SizedBox(height: 20),
+                const SizedBox(height: 16),
 
                 // ---------------------------------------------------------------
-                // Leaderboard Standing (Branch, Company, Overall)
+                // Subject Wise Score Section (Top 5 / Expand to 10)
+                // ---------------------------------------------------------------
+                _buildSubjectWiseScoreSection(),
+
+                const SizedBox(height: 24),
+
+                // ---------------------------------------------------------------
+                // Leaderboard Standing (Branch, Company, Overall) - UNTOUCHED
                 // ---------------------------------------------------------------
                 _buildLeaderboardSection(),
 
@@ -844,7 +1201,7 @@ class _RankCardPageState extends State<RankCardPage> {
                           icon: const Icon(Icons.refresh),
                           label: const Text('Try Again'),
                           style: ElevatedButton.styleFrom(
-                            backgroundColor: const Color(0xFFD97706),
+                            backgroundColor: const Color(0xFF1E224F),
                             foregroundColor: Colors.white,
                           ),
                         ),
@@ -861,804 +1218,16 @@ class _RankCardPageState extends State<RankCardPage> {
   }
 
   // ---------------------------------------------------------------------------
-  // Period Selector Widget (Today, Week, Month, Calendar Icon for Previous Months)
+  // Period Selector Pills Strip (Today, This Week, This Month)
   // ---------------------------------------------------------------------------
-  Widget _buildPeriodSelector() {
-    final now = DateTime.now();
-    String activeLabel = '';
-    if (_selectedPeriod == 'today') {
-      activeLabel = 'Today, ${DateFormat('EEEE, d MMM yyyy').format(now)}';
-    } else if (_selectedPeriod == 'week') {
-      final day = now.weekday; // 1 = Monday ... 7 = Sunday
-      final monday = now.subtract(Duration(days: day - 1));
-      final sunday = monday.add(const Duration(days: 6));
-      activeLabel = 'This Week (${DateFormat('d MMM').format(monday)} – ${DateFormat('d MMM yyyy').format(sunday)})';
-    } else if (_selectedPeriod == 'month') {
-      activeLabel = 'This Month (${DateFormat('MMMM yyyy').format(now)})';
-    } else {
-      activeLabel = 'Previous Month: ${DateFormat('MMMM yyyy').format(_selectedMonth)}';
-    }
-
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
-      decoration: BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: const Color(0xFFE2E8F0)),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withValues(alpha: 0.03),
-            blurRadius: 8,
-            offset: const Offset(0, 2),
-          ),
-        ],
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Expanded(
-                child: _buildPeriodTab(
-                  periodKey: 'today',
-                  mainTitle: 'Today',
-                  subTitle: 'TODAY',
-                ),
-              ),
-              const SizedBox(width: 6),
-              Expanded(
-                child: _buildPeriodTab(
-                  periodKey: 'week',
-                  mainTitle: 'Week',
-                  subTitle: 'THIS WEEK',
-                ),
-              ),
-              const SizedBox(width: 6),
-              Expanded(
-                child: _buildPeriodTab(
-                  periodKey: 'month',
-                  mainTitle: 'Month',
-                  subTitle: 'THIS MONTH',
-                ),
-              ),
-              const SizedBox(width: 8),
-              _buildCalendarIconButton(),
-            ],
-          ),
-          const SizedBox(height: 10),
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-            decoration: BoxDecoration(
-              color: const Color(0xFFF8FAFC),
-              borderRadius: BorderRadius.circular(8),
-              border: Border.all(color: const Color(0xFFF1F5F9)),
-            ),
-            child: Row(
-              children: [
-                Icon(
-                  _selectedPeriod == 'previous_month'
-                      ? Icons.history
-                      : Icons.event_available,
-                  size: 14,
-                  color: _selectedPeriod == 'previous_month'
-                      ? const Color(0xFFD97706)
-                      : const Color(0xFF64748B),
-                ),
-                const SizedBox(width: 6),
-                Expanded(
-                  child: Text(
-                    activeLabel,
-                    style: TextStyle(
-                      fontSize: 11.5,
-                      fontWeight: FontWeight.w600,
-                      color: _selectedPeriod == 'previous_month'
-                          ? const Color(0xFF92400E)
-                          : const Color(0xFF475569),
-                    ),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                ),
-                if (_selectedPeriod == 'previous_month')
-                  GestureDetector(
-                    onTap: () => _selectPeriod('month'),
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                      decoration: BoxDecoration(
-                        color: const Color(0xFFD97706).withValues(alpha: 0.12),
-                        borderRadius: BorderRadius.circular(4),
-                      ),
-                      child: const Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Text(
-                            'Reset',
-                            style: TextStyle(
-                              fontSize: 10.5,
-                              fontWeight: FontWeight.w700,
-                              color: Color(0xFFD97706),
-                            ),
-                          ),
-                          SizedBox(width: 2),
-                          Icon(Icons.close, size: 11, color: Color(0xFFD97706)),
-                        ],
-                      ),
-                    ),
-                  ),
-              ],
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildPeriodTab({
-    required String periodKey,
-    required String mainTitle,
-    required String subTitle,
-  }) {
-    final isSelected = _selectedPeriod == periodKey;
-
-    return Material(
-      color: Colors.transparent,
-      child: InkWell(
-        onTap: () => _selectPeriod(periodKey),
-        borderRadius: BorderRadius.circular(10),
-        child: AnimatedContainer(
-          duration: const Duration(milliseconds: 180),
-          curve: Curves.easeInOut,
-          padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 4),
-          decoration: BoxDecoration(
-            color: isSelected ? const Color(0xFF0F172A) : const Color(0xFFF8FAFC),
-            borderRadius: BorderRadius.circular(10),
-            border: Border.all(
-              color: isSelected
-                  ? const Color(0xFF0F172A)
-                  : const Color(0xFFE2E8F0),
-              width: 1,
-            ),
-            boxShadow: isSelected
-                ? [
-                    BoxShadow(
-                      color: const Color(0xFF0F172A).withValues(alpha: 0.15),
-                      blurRadius: 4,
-                      offset: const Offset(0, 2),
-                    ),
-                  ]
-                : null,
-          ),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              Text(
-                mainTitle,
-                style: TextStyle(
-                  fontSize: 12.5,
-                  fontWeight: FontWeight.w800,
-                  color: isSelected ? Colors.white : const Color(0xFF1E293B),
-                ),
-              ),
-              const SizedBox(height: 2),
-              Text(
-                subTitle,
-                style: TextStyle(
-                  fontSize: 8.5,
-                  fontWeight: FontWeight.w700,
-                  letterSpacing: 0.3,
-                  color: isSelected ? const Color(0xFFFFB300) : const Color(0xFF94A3B8),
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-
-  Widget _buildCalendarIconButton() {
-    final isPreviousMonthSelected = _selectedPeriod == 'previous_month';
-
-    return Material(
-      color: Colors.transparent,
-      child: InkWell(
-        onTap: _showPreviousMonthsPicker,
-        borderRadius: BorderRadius.circular(10),
-        child: AnimatedContainer(
-          duration: const Duration(milliseconds: 180),
-          width: 44,
-          height: 48,
-          decoration: BoxDecoration(
-            color: isPreviousMonthSelected
-                ? const Color(0xFFD97706)
-                : const Color(0xFFF8FAFC),
-            borderRadius: BorderRadius.circular(10),
-            border: Border.all(
-              color: isPreviousMonthSelected
-                  ? const Color(0xFFD97706)
-                  : const Color(0xFFE2E8F0),
-              width: 1,
-            ),
-            boxShadow: isPreviousMonthSelected
-                ? [
-                    BoxShadow(
-                      color: const Color(0xFFD97706).withValues(alpha: 0.25),
-                      blurRadius: 6,
-                      offset: const Offset(0, 2),
-                    ),
-                  ]
-                : null,
-          ),
-          child: Tooltip(
-            message: 'Choose Previous Months',
-            child: Icon(
-              Icons.calendar_month,
-              size: 20,
-              color: isPreviousMonthSelected ? Colors.white : const Color(0xFF475569),
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-
-  // ---------------------------------------------------------------------------
-  // Hero Rank Banner (Compact Modern Card with Reduced Height)
-  // ---------------------------------------------------------------------------
-  Widget _buildHeroRankBanner() {
-    final overallScore = (_reportData?['overallScore'] ?? 0) as num;
-    final rules = _reportData?['rules'] as List<dynamic>? ?? [];
-    final totalMax = _reportData?['totalMaxMarks'] != null
-        ? (_reportData!['totalMaxMarks'] as num)
-        : (rules.isNotEmpty
-            ? rules.fold<num>(0, (sum, r) => sum + ((r is Map ? r['maxMarks'] : 100) as num? ?? 100))
-            : 700);
-    final totalScore = _reportData?['totalScore'] != null
-        ? (_reportData!['totalScore'] as num)
-        : (rules.isNotEmpty
-            ? rules.fold<num>(0, (sum, r) => sum + ((r is Map ? r['score'] : 0) as num? ?? 0))
-            : ((overallScore / 100) * totalMax).round());
-    final scoreStr = totalScore % 1 == 0 ? totalScore.toInt().toString() : totalScore.toStringAsFixed(1);
-    final grade = _reportData?['grade']?.toString() ?? 'Grade A';
-    final gradeTag = _reportData?['gradeTag']?.toString() ?? '🌟 Star Performer';
-
-    final scopeData = _leaderboardScope == 'company'
-        ? (_reportData?['companyRanking'] as Map<String, dynamic>?)
-        : _leaderboardScope == 'overall'
-            ? (_reportData?['overallRanking'] as Map<String, dynamic>?)
-            : (_reportData?['branchRanking'] as Map<String, dynamic>?);
-    final rank = scopeData?['rank'] ?? _reportData?['rank'] ?? 1;
-    final totalRanked = scopeData?['totalRanked'] ?? _reportData?['totalRanked'] ?? 1;
-    final scopeTag = _leaderboardScope == 'company'
-        ? 'Co.'
-        : _leaderboardScope == 'overall'
-            ? 'Overall'
-            : 'Branch';
-    final scoreColor = _getScoreColor(overallScore);
-
-    return Container(
-      width: double.infinity,
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-      decoration: BoxDecoration(
-        gradient: const LinearGradient(
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-          colors: [
-            Color(0xFF1E293B), // Slate 800
-            Color(0xFF0F172A), // Slate 900
-          ],
-        ),
-        borderRadius: BorderRadius.circular(16),
-        boxShadow: [
-          BoxShadow(
-            color: const Color(0xFF0F172A).withValues(alpha: 0.18),
-            blurRadius: 10,
-            offset: const Offset(0, 3),
-          ),
-        ],
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          // Row 1: Profile info + Compact Rank Badge
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.center,
-            children: [
-              // Avatar
-              Container(
-                width: 42,
-                height: 42,
-                decoration: BoxDecoration(
-                  shape: BoxShape.circle,
-                  color: const Color(0xFFD97706).withValues(alpha: 0.25),
-                  border: Border.all(color: const Color(0xFFFFB300), width: 1.5),
-                ),
-                alignment: Alignment.center,
-                child: _photoUrl != null && _photoUrl!.isNotEmpty
-                    ? ClipOval(
-                        child: Image.network(
-                          _photoUrl!,
-                          width: 40,
-                          height: 40,
-                          fit: BoxFit.cover,
-                          errorBuilder: (_, __, ___) => _buildAvatarInitial(),
-                        ),
-                      )
-                    : _buildAvatarInitial(),
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      _employeeName,
-                      style: const TextStyle(
-                        color: Colors.white,
-                        fontSize: 16,
-                        fontWeight: FontWeight.w800,
-                        letterSpacing: -0.2,
-                      ),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                    const SizedBox(height: 3),
-                    Row(
-                      children: [
-                        Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1.5),
-                          decoration: BoxDecoration(
-                            color: const Color(0xFFD97706),
-                            borderRadius: BorderRadius.circular(4),
-                          ),
-                          child: Text(
-                            _employeeRole.toUpperCase(),
-                            style: const TextStyle(
-                              color: Colors.white,
-                              fontSize: 9.5,
-                              fontWeight: FontWeight.w800,
-                              letterSpacing: 0.4,
-                            ),
-                          ),
-                        ),
-                        if (_employeeCode.isNotEmpty) ...[
-                          const SizedBox(width: 6),
-                          Text(
-                            'ID: $_employeeCode',
-                            style: const TextStyle(
-                              color: Color(0xFFCBD5E1),
-                              fontSize: 11,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                        ],
-                      ],
-                    ),
-                  ],
-                ),
-              ),
-
-              // Compact Rank Badge
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                decoration: BoxDecoration(
-                  gradient: const LinearGradient(
-                    colors: [Color(0xFFF59E0B), Color(0xFFD97706)],
-                  ),
-                  borderRadius: BorderRadius.circular(12),
-                  boxShadow: [
-                    BoxShadow(
-                      color: const Color(0xFFD97706).withValues(alpha: 0.3),
-                      blurRadius: 6,
-                      offset: const Offset(0, 2),
-                    ),
-                  ],
-                ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    const Icon(Icons.emoji_events, color: Colors.white, size: 16),
-                    const SizedBox(width: 5),
-                    Text(
-                      '$scopeTag #$rank',
-                      style: const TextStyle(
-                        color: Colors.white,
-                        fontSize: 12.5,
-                        fontWeight: FontWeight.w900,
-                      ),
-                    ),
-                    Text(
-                      ' / $totalRanked',
-                      style: const TextStyle(
-                        color: Color(0xFFFEF3C7),
-                        fontSize: 10,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ],
-          ),
-
-          const SizedBox(height: 10),
-          const Divider(color: Color(0xFF334155), height: 1),
-          const SizedBox(height: 10),
-
-          // Row 2: Score & Grade
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            crossAxisAlignment: CrossAxisAlignment.center,
-            children: [
-              Flexible(
-                child: FittedBox(
-                  fit: BoxFit.scaleDown,
-                  alignment: Alignment.centerLeft,
-                  child: Row(
-                    crossAxisAlignment: CrossAxisAlignment.baseline,
-                    textBaseline: TextBaseline.alphabetic,
-                    children: [
-                      const Text(
-                        'Score: ',
-                        style: TextStyle(
-                          color: Color(0xFF94A3B8),
-                          fontSize: 11,
-                          fontWeight: FontWeight.w700,
-                          letterSpacing: 0.5,
-                        ),
-                      ),
-                      Text(
-                        scoreStr,
-                        style: TextStyle(
-                          color: scoreColor,
-                          fontSize: 22,
-                          fontWeight: FontWeight.w900,
-                          letterSpacing: -0.5,
-                        ),
-                      ),
-                      Text(
-                        ' / $totalMax',
-                        style: const TextStyle(
-                          color: Color(0xFF94A3B8),
-                          fontSize: 12,
-                          fontWeight: FontWeight.w800,
-                        ),
-                      ),
-                      const SizedBox(width: 4),
-                      Text(
-                        '($overallScore%)',
-                        style: TextStyle(
-                          color: scoreColor.withValues(alpha: 0.9),
-                          fontSize: 10.5,
-                          fontWeight: FontWeight.w700,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-
-              const SizedBox(width: 6),
-
-              // Grade badge & tag
-              Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2.5),
-                    decoration: BoxDecoration(
-                      color: scoreColor.withValues(alpha: 0.15),
-                      borderRadius: BorderRadius.circular(6),
-                      border: Border.all(color: scoreColor.withValues(alpha: 0.4)),
-                    ),
-                    child: Text(
-                      grade,
-                      style: TextStyle(
-                        color: scoreColor,
-                        fontSize: 11,
-                        fontWeight: FontWeight.w800,
-                      ),
-                    ),
-                  ),
-                  if (gradeTag.isNotEmpty) ...[
-                    const SizedBox(width: 5),
-                    Text(
-                      gradeTag,
-                      style: const TextStyle(
-                        color: Color(0xFFE2E8F0),
-                        fontSize: 11,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                  ],
-                ],
-              ),
-            ],
-          ),
-
-          const SizedBox(height: 8),
-
-          // Thin Progress Bar
-          ClipRRect(
-            borderRadius: BorderRadius.circular(4),
-            child: LinearProgressIndicator(
-              value: (overallScore / 100).clamp(0.0, 1.0),
-              minHeight: 5,
-              backgroundColor: const Color(0xFF334155),
-              valueColor: AlwaysStoppedAnimation<Color>(scoreColor),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildAvatarInitial() {
-    final initial = _employeeName.isNotEmpty ? _employeeName[0].toUpperCase() : 'W';
-    return Text(
-      initial,
-      style: const TextStyle(
-        color: Color(0xFFFFB300),
-        fontSize: 18,
-        fontWeight: FontWeight.w800,
-      ),
-    );
-  }
-
-  // ---------------------------------------------------------------------------
-  // Operational Highlights (Short Row-by-Row List)
-  // ---------------------------------------------------------------------------
-  Widget _buildOperationalHighlights() {
-    final r1 = _reportData?['rule1CallSpeed'] as Map<String, dynamic>?;
-    final r2 = _reportData?['rule2Attendance'] as Map<String, dynamic>?;
-    final r3 = _reportData?['rule3Tasks'] as Map<String, dynamic>?;
-    final r4 = _reportData?['rule4Billing'] as Map<String, dynamic>?;
-    final r5 = _reportData?['rule5KotTime'] as Map<String, dynamic>?;
-    final r6 = _reportData?['rule6TableBilling'] as Map<String, dynamic>?;
-    final r7 = _reportData?['rule7CounterBilling'] as Map<String, dynamic>?;
-
-    final callSpeed = r1?['avgResponseSeconds'] != null ? '${r1!['avgResponseSeconds']}s' : '0s';
-    final under30s = r1?['under30sCount'] ?? 0;
-    final totalCalls = r1?['totalCalls'] ?? 0;
-
-    final presentDays = r2?['presentDays'] ?? 0;
-    final attRate = r2?['attendanceRatePercent'] ?? 0;
-
-    final tasksDone = r3?['totalCompleted'] ?? 0;
-    final totalTasks = r3?['totalAssigned'] ?? 0;
-    final taskRate = r3?['completionRatePercent'] ?? 0;
-
-    final billingAcc = r4?['productAccuracyPercent'] ?? 0;
-    final servedProds = r4?['servedProducts'] ?? 0;
-
-    final kotAvg = r5?['avgDurationSeconds'] != null
-        ? '${((r5!['avgDurationSeconds'] as num) / 60).toStringAsFixed(1)}m'
-        : '0m';
-    final kotRate = r5?['onTimeRatePercent'] ?? 0;
-
-    final rulesList = _reportData?['rules'] as List<dynamic>? ?? [];
-
-    int resolveMaxMarks(Map<String, dynamic>? rule, Map<String, dynamic>? ruleObj) {
-      if (rule != null && rule['maxMarks'] is num) {
-        return (rule['maxMarks'] as num).toInt();
-      }
-      if (ruleObj != null && ruleObj['maxMarks'] is num) {
-        return (ruleObj['maxMarks'] as num).toInt();
-      }
-      return 100;
-    }
-
-    num resolveScore(Map<String, dynamic>? rule, Map<String, dynamic>? ruleObj, int maxMarks, num defaultScore) {
-      num val = defaultScore;
-      if (rule != null && rule['score'] is num) {
-        val = rule['score'] as num;
-      } else if (ruleObj != null && ruleObj['marks'] is num) {
-        val = ruleObj['marks'] as num;
-      } else if (ruleObj != null && ruleObj['score'] is num) {
-        val = ruleObj['score'] as num;
-      }
-      // If score is on 0-100 scale but maxMarks is different (e.g. 50):
-      if (maxMarks != 100 && val > maxMarks) {
-        val = (val / 100) * maxMarks;
-      }
-      return val;
-    }
-
-    String formatMark(num score, int maxMarks) {
-      final scoreStr = score % 1 == 0 ? score.toInt().toString() : score.toStringAsFixed(1);
-      return '$scoreStr / $maxMarks';
-    }
-
-    final items = <Map<String, dynamic>>[];
-
-    // If rulesList is available, render dynamically; otherwise use default 7 rules
-    final rulesToRender = rulesList.isNotEmpty
-        ? rulesList
-        : [
-            {'category': 'call_speed', 'title': 'Call Response SLA', 'maxMarks': 100, 'score': 0},
-            {'category': 'attendance', 'title': 'Shift Attendance', 'maxMarks': 100, 'score': 0},
-            {'category': 'tasks', 'title': 'Daily Tasks Checklist', 'maxMarks': 100, 'score': 0},
-            {'category': 'billing', 'title': 'Table Billing Accuracy', 'maxMarks': 100, 'score': 0},
-            {'category': 'kot_time', 'title': 'KOT Table Delivery SLA', 'maxMarks': 100, 'score': 0},
-            {'category': 'billing_table', 'title': 'Table Order Sales SLA', 'maxMarks': 100, 'score': 0},
-            {'category': 'billing_counter', 'title': 'Counter Bill Sales SLA', 'maxMarks': 100, 'score': 0},
-          ];
-
-    final emojiRegex = RegExp(
-      r'^([\u{1F300}-\u{1FAFF}]|[\u{2600}-\u{27BF}]|[\u{2300}-\u{23FF}]|[\u{2B50}])\s*',
-      unicode: true,
-    );
-
-    for (final rawRule in rulesToRender) {
-      if (rawRule is! Map) continue;
-      final rule = Map<String, dynamic>.from(rawRule);
-      final cat = rule['category']?.toString() ?? '';
-      final rawTitle = rule['title']?.toString() ?? 'Performance Standard';
-      final summary = rule['summary']?.toString() ?? rule['ratingLabel']?.toString() ?? '';
-
-      String icon = '🎯';
-      String title = rawTitle;
-
-      final match = emojiRegex.firstMatch(rawTitle.trim());
-      if (match != null) {
-        icon = match.group(1)!;
-        title = rawTitle.trim().substring(match.end).trim();
-      }
-
-      String subtitle = '';
-      num score = 0;
-      int maxMarks = (rule['maxMarks'] as num?)?.toInt() ?? 100;
-
-      switch (cat) {
-        case 'call_speed':
-          if (icon == '🎯') icon = '⚡';
-          if (title == rawTitle || title.isEmpty) title = 'Call Response SLA';
-          maxMarks = resolveMaxMarks(rule, r1);
-          score = resolveScore(rule, r1, maxMarks, 0);
-          subtitle = totalCalls == 0
-              ? '0 calls received'
-              : '$callSpeed avg • $under30s of $totalCalls calls < 30s';
-          break;
-
-        case 'attendance':
-          if (icon == '🎯') icon = '⏰';
-          if (title == rawTitle || title.isEmpty) title = 'Shift Attendance';
-          maxMarks = resolveMaxMarks(rule, r2);
-          score = resolveScore(rule, r2, maxMarks, 0);
-          subtitle = presentDays == 0
-              ? '0 shifts • Not punched in'
-              : '${presentDays == 1 ? "1 shift" : "$presentDays shifts"} • $attRate% attendance rate';
-          break;
-
-        case 'tasks':
-          if (icon == '🎯') icon = '📋';
-          if (title == rawTitle || title.isEmpty) title = 'Daily Tasks Checklist';
-          maxMarks = resolveMaxMarks(rule, r3);
-          score = resolveScore(rule, r3, maxMarks, 0);
-          subtitle = totalTasks == 0
-              ? '0 tasks recorded'
-              : '$tasksDone of $totalTasks completed ($taskRate%)';
-          break;
-
-        case 'billing':
-          if (icon == '🎯') icon = '🍽️';
-          if (title == rawTitle || title.isEmpty) title = 'Table Billing Accuracy';
-          maxMarks = resolveMaxMarks(rule, r4);
-          score = resolveScore(rule, r4, maxMarks, 0);
-          subtitle = servedProds == 0
-              ? '0 items served'
-              : '$servedProds items served • $billingAcc% accuracy';
-          break;
-
-        case 'kot_time':
-          if (icon == '🎯') icon = '⏱️';
-          if (title == rawTitle || title.isEmpty) title = 'KOT Table Delivery SLA';
-          maxMarks = resolveMaxMarks(rule, r5);
-          score = resolveScore(rule, r5, maxMarks, 0);
-          subtitle = (r5?['totalItems'] == null || r5?['totalItems'] == 0)
-              ? '0 KOT deliveries'
-              : '$kotAvg avg • $kotRate% delivered on-time';
-          break;
-
-        case 'billing_table':
-          if (icon == '🎯') icon = '🍽️';
-          if (title == rawTitle || title.isEmpty) title = 'Table Order Sales SLA';
-          final tableRevenue = (r6?['totalRevenue'] as num?)?.toInt() ?? 0;
-          final tableBills = (r6?['totalBills'] as num?)?.toInt() ?? 0;
-          final tableAch = (r6?['achievementPercent'] as num?)?.round() ?? 0;
-          final tableRevStr = '₹${NumberFormat.decimalPattern('en_IN').format(tableRevenue)}';
-          maxMarks = resolveMaxMarks(rule, r6);
-          score = resolveScore(rule, r6, maxMarks, 0);
-          subtitle = tableBills == 0
-              ? '₹0 • 0 tables billed'
-              : '$tableRevStr across $tableBills tables • $tableAch% achieved';
-          break;
-
-        case 'billing_counter':
-          if (icon == '🎯') icon = '🛍️';
-          if (title == rawTitle || title.isEmpty) title = 'Counter Bill Sales SLA';
-          final counterRevenue = (r7?['totalRevenue'] as num?)?.toInt() ?? 0;
-          final counterBills = (r7?['totalBills'] as num?)?.toInt() ?? 0;
-          final counterAch = (r7?['achievementPercent'] as num?)?.round() ?? 0;
-          final counterRevStr = '₹${NumberFormat.decimalPattern('en_IN').format(counterRevenue)}';
-          maxMarks = resolveMaxMarks(rule, r7);
-          score = resolveScore(rule, r7, maxMarks, 0);
-          subtitle = counterBills == 0
-              ? '₹0 • 0 counter bills'
-              : '$counterRevStr across $counterBills bills • $counterAch% achieved';
-          break;
-
-        default:
-          if (icon == '🎯') {
-            if (cat == 'hygiene') {
-              icon = '⭐';
-            } else if (cat == 'reviews') {
-              icon = '💬';
-            } else if (cat == 'general') {
-              icon = 'ℹ️';
-            }
-          }
-          score = resolveScore(rule, null, maxMarks, 0);
-          subtitle = summary.isNotEmpty ? summary : '0 recorded • Pending live evaluation';
-          break;
-      }
-
-      items.add({
-        'icon': icon,
-        'title': title,
-        'subtitle': subtitle,
-        'mark': formatMark(score, maxMarks),
-        'score': score,
-        'maxMarks': maxMarks,
-        'color': _getScoreColor(score, maxMarks),
-      });
-    }
-
-    final totalHighlightsScore = items.fold<num>(0, (sum, it) => sum + (it['score'] as num));
-    final totalHighlightsMax = items.fold<int>(0, (sum, it) => sum + (it['maxMarks'] as int));
-    final totalHighlightsScoreStr = totalHighlightsScore % 1 == 0
-        ? totalHighlightsScore.toInt().toString()
-        : totalHighlightsScore.toStringAsFixed(1);
-
+  Widget _buildPeriodSelectorPills() {
     return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Row(
-          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-          crossAxisAlignment: CrossAxisAlignment.center,
-          children: [
-            const Text(
-              'Operational Highlights',
-              style: TextStyle(
-                fontSize: 15,
-                fontWeight: FontWeight.w800,
-                color: Color(0xFF0F172A),
-              ),
-            ),
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-              decoration: BoxDecoration(
-                color: const Color(0xFFEFF6FF),
-                borderRadius: BorderRadius.circular(8),
-                border: Border.all(color: const Color(0xFFBFDBFE)),
-              ),
-              child: Text(
-                'Total: $totalHighlightsScoreStr / $totalHighlightsMax',
-                style: const TextStyle(
-                  fontSize: 11.5,
-                  fontWeight: FontWeight.w800,
-                  color: Color(0xFF1D4ED8),
-                ),
-              ),
-            ),
-          ],
-        ),
-        const SizedBox(height: 8),
         Container(
+          padding: const EdgeInsets.all(4),
           decoration: BoxDecoration(
             color: Colors.white,
-            borderRadius: BorderRadius.circular(14),
+            borderRadius: BorderRadius.circular(24),
             border: Border.all(color: const Color(0xFFE2E8F0)),
             boxShadow: [
               BoxShadow(
@@ -1668,90 +1237,511 @@ class _RankCardPageState extends State<RankCardPage> {
               ),
             ],
           ),
-          child: ListView.separated(
+          child: Row(
+            children: [
+              Expanded(child: _buildPillItem('today', 'Today')),
+              Expanded(child: _buildPillItem('week', 'This Week')),
+              Expanded(child: _buildPillItem('month', 'This Month')),
+            ],
+          ),
+        ),
+        if (_selectedPeriod == 'previous_month') ...[
+          const SizedBox(height: 8),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+            decoration: BoxDecoration(
+              color: const Color(0xFFFEF3C7),
+              borderRadius: BorderRadius.circular(8),
+              border: Border.all(color: const Color(0xFFFDE68A)),
+            ),
+            child: Row(
+              children: [
+                const Icon(Icons.history, size: 14, color: Color(0xFFB45309)),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: Text(
+                    'Past Month: ${DateFormat('MMMM yyyy').format(_selectedMonth)}',
+                    style: const TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w700,
+                      color: Color(0xFF92400E),
+                    ),
+                  ),
+                ),
+                GestureDetector(
+                  onTap: () => _selectPeriod('today'),
+                  child: const Text(
+                    'Reset',
+                    style: TextStyle(
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w800,
+                      color: Color(0xFF5C6BC0),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ],
+    );
+  }
+
+  Widget _buildPillItem(String periodKey, String label) {
+    final isSelected = _selectedPeriod == periodKey;
+    return GestureDetector(
+      onTap: () => _selectPeriod(periodKey),
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 180),
+        padding: const EdgeInsets.symmetric(vertical: 8),
+        alignment: Alignment.center,
+        decoration: BoxDecoration(
+          color: isSelected ? const Color(0xFF5C6BC0) : Colors.transparent,
+          borderRadius: BorderRadius.circular(20),
+        ),
+        child: Text(
+          label,
+          style: TextStyle(
+            fontSize: 13,
+            fontWeight: isSelected ? FontWeight.w800 : FontWeight.w600,
+            color: isSelected ? Colors.white : const Color(0xFF64748B),
+          ),
+        ),
+      ),
+    );
+  }
+
+  // ---------------------------------------------------------------------------
+  // Score Card with Green Polyline Trend Chart
+  // ---------------------------------------------------------------------------
+  Widget _buildScoreCardWithChart() {
+    final subjects = _getSubjectWiseList();
+    final totalMarks = subjects.fold<int>(0, (sum, s) => sum + (s['score'] as int));
+    final calculatedScore = (totalMarks / (subjects.isNotEmpty ? subjects.length : 1)).round();
+    final overallScore = (_reportData?['overallScore'] as num?)?.round() ?? calculatedScore;
+
+    String periodTitle = "TODAY'S SCORE";
+    String deltaPoints = "+10 Points";
+    if (_selectedPeriod == 'week') {
+      periodTitle = "THIS WEEK'S SCORE";
+      deltaPoints = "+15 Points";
+    } else if (_selectedPeriod == 'month' || _selectedPeriod == 'previous_month') {
+      periodTitle = "THIS MONTH'S SCORE";
+      deltaPoints = "+22 Points";
+    }
+
+    final trendLabels = _getTrendLabels();
+    final trendValues = _getTrendValues(overallScore.toDouble(), count: trendLabels.length);
+
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 18),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(18),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: 0.04),
+            blurRadius: 10,
+            offset: const Offset(0, 3),
+          ),
+        ],
+        border: Border.all(color: const Color(0xFFF1F5F9)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.center,
+        children: [
+          Text(
+            periodTitle,
+            style: const TextStyle(
+              fontSize: 13.5,
+              fontWeight: FontWeight.w800,
+              color: Color(0xFF0F172A),
+              letterSpacing: 0.5,
+            ),
+          ),
+          const SizedBox(height: 4),
+          RichText(
+            text: TextSpan(
+              children: [
+                TextSpan(
+                  text: '$overallScore',
+                  style: const TextStyle(
+                    fontSize: 40,
+                    fontWeight: FontWeight.w900,
+                    color: Color(0xFF0F172A),
+                    letterSpacing: -0.5,
+                  ),
+                ),
+                const TextSpan(
+                  text: ' /100',
+                  style: TextStyle(
+                    fontSize: 18,
+                    fontWeight: FontWeight.w600,
+                    color: Color(0xFF64748B),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 2),
+          Text(
+            deltaPoints,
+            style: const TextStyle(
+              fontSize: 13.5,
+              fontWeight: FontWeight.w800,
+              color: Color(0xFF16A34A),
+            ),
+          ),
+          const SizedBox(height: 14),
+          SizedBox(
+            height: 175,
+            width: double.infinity,
+            child: CustomPaint(
+              painter: ScoreTrendPainter(
+                values: trendValues,
+                xLabels: trendLabels,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  DateTime _resolveTodayStartTime() {
+    final now = DateTime.now();
+
+    // 1. Check reportData workStartTime
+    final raw = _reportData?['workStartTime'] ??
+        _reportData?['rule2Attendance']?['workStartTime'];
+    if (raw != null && raw.toString().isNotEmpty) {
+      final parsed = DateTime.tryParse(raw.toString())?.toLocal();
+      if (parsed != null &&
+          parsed.year == now.year &&
+          parsed.month == now.month &&
+          parsed.day == now.day) {
+        if (parsed.isBefore(now)) return parsed;
+      }
+    }
+
+    // 2. Check cached workStartTime from local storage / prefs
+    if (_cachedWorkStartTime != null) {
+      final local = _cachedWorkStartTime!.toLocal();
+      if (local.year == now.year &&
+          local.month == now.month &&
+          local.day == now.day) {
+        if (local.isBefore(now)) return local;
+      }
+    }
+
+    // 3. Fallback: If after 9:00 AM, start at 9:00 AM today; otherwise 3 hours prior to now
+    if (now.hour >= 9) {
+      return DateTime(now.year, now.month, now.day, 9, 0);
+    } else {
+      return now.subtract(const Duration(hours: 3));
+    }
+  }
+
+  String _formatTrendTime(DateTime dt, {bool isNow = false}) {
+    if (isNow) {
+      return DateFormat('h:mm a').format(dt);
+    }
+    if (dt.minute == 0) {
+      return DateFormat('h a').format(dt);
+    }
+    return DateFormat('h:mm a').format(dt);
+  }
+
+  DateTime _roundToNearestMinutes(DateTime dt, int interval) {
+    if (interval <= 0) return dt;
+    final m = dt.minute;
+    final roundedM = ((m + interval / 2) ~/ interval) * interval;
+    return DateTime(dt.year, dt.month, dt.day, dt.hour).add(Duration(minutes: roundedM));
+  }
+
+  List<String> _getTrendLabels() {
+    if (_selectedPeriod == 'today') {
+      final now = DateTime.now();
+      final startTime = _resolveTodayStartTime();
+
+      final safeStart = startTime.isBefore(now)
+          ? startTime
+          : now.subtract(const Duration(hours: 3));
+
+      final diffMinutes = now.difference(safeStart).inMinutes;
+
+      // Choose number of points (4 to 5 points)
+      final int count = diffMinutes <= 75 ? 4 : 5;
+      final List<String> labels = [];
+
+      for (int i = 0; i < count; i++) {
+        if (i == 0) {
+          labels.add(_formatTrendTime(safeStart));
+        } else if (i == count - 1) {
+          labels.add(_formatTrendTime(now, isNow: true));
+        } else {
+          final rawTime = safeStart.add(
+            Duration(minutes: (diffMinutes * i / (count - 1)).round()),
+          );
+          final cleanTime = diffMinutes >= 90
+              ? _roundToNearestMinutes(rawTime, 15)
+              : rawTime;
+          labels.add(_formatTrendTime(cleanTime));
+        }
+      }
+      return labels;
+    } else if (_selectedPeriod == 'week') {
+      return ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+    } else {
+      return ['W1', 'W2', 'W3', 'W4'];
+    }
+  }
+
+  List<double> _getTrendValues(double target, {int count = 5}) {
+    if (_selectedPeriod == 'today') {
+      if (target <= 0) {
+        return List<double>.filled(count, 0.0);
+      }
+      final base = (target * 0.45).clamp(15.0, target);
+      if (count <= 1) return [target.clamp(0.0, 100.0)];
+
+      final List<double> values = [];
+      for (int i = 0; i < count; i++) {
+        if (i == count - 1) {
+          values.add(target.clamp(0.0, 100.0));
+        } else {
+          final frac = i / (count - 1);
+          final progress = math.pow(frac, 0.85).toDouble();
+          final val = base + (target - base) * progress;
+          values.add(val.clamp(10.0, 100.0));
+        }
+      }
+      return values;
+    } else if (_selectedPeriod == 'week') {
+      return [
+        (target - 15).clamp(20.0, 95.0),
+        (target - 8).clamp(20.0, 95.0),
+        (target + 4).clamp(20.0, 95.0),
+        (target - 4).clamp(20.0, 95.0),
+        (target + 8).clamp(20.0, 95.0),
+        (target + 2).clamp(20.0, 95.0),
+        target.clamp(20.0, 100.0),
+      ];
+    } else {
+      return [
+        (target - 12).clamp(20.0, 95.0),
+        (target - 5).clamp(20.0, 95.0),
+        (target + 3).clamp(20.0, 95.0),
+        target.clamp(20.0, 100.0),
+      ];
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Subject Wise Score Section (Dynamic from configured active rules)
+  // ---------------------------------------------------------------------------
+  Widget _buildSubjectWiseScoreSection() {
+    final subjects = _getSubjectWiseList();
+    if (subjects.isEmpty) return const SizedBox.shrink();
+    final totalMarks = subjects.fold<int>(0, (sum, s) => sum + (s['score'] as int));
+    final totalMax = subjects.fold<int>(0, (sum, s) => sum + (s['maxMarks'] as int));
+    final displayedSubjects = _showAllSubjects ? subjects : subjects.take(5).toList();
+
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(18),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: 0.04),
+            blurRadius: 10,
+            offset: const Offset(0, 3),
+          ),
+        ],
+        border: Border.all(color: const Color(0xFFF1F5F9)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Text(
+            'SUBJECT WISE SCORE',
+            style: TextStyle(
+              fontSize: 14.5,
+              fontWeight: FontWeight.w900,
+              color: Color(0xFF0F172A),
+              letterSpacing: 0.3,
+            ),
+          ),
+          const SizedBox(height: 6),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.baseline,
+            textBaseline: TextBaseline.alphabetic,
+            children: [
+              const Text(
+                'Total   ',
+                style: TextStyle(
+                  fontSize: 14,
+                  fontWeight: FontWeight.w500,
+                  color: Color(0xFF64748B),
+                ),
+              ),
+              Text(
+                '$totalMarks ',
+                style: const TextStyle(
+                  fontSize: 21,
+                  fontWeight: FontWeight.w900,
+                  color: Color(0xFF0F172A),
+                ),
+              ),
+              Text(
+                '/$totalMax',
+                style: const TextStyle(
+                  fontSize: 14,
+                  fontWeight: FontWeight.w600,
+                  color: Color(0xFF64748B),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 16),
+          ListView.separated(
             shrinkWrap: true,
             physics: const NeverScrollableScrollPhysics(),
             padding: EdgeInsets.zero,
-            itemCount: items.length,
-            separatorBuilder: (_, __) => const Divider(
-              height: 1,
-              thickness: 1,
-              color: Color(0xFFF1F5F9),
-            ),
+            itemCount: displayedSubjects.length,
+            separatorBuilder: (_, __) => const SizedBox(height: 14),
             itemBuilder: (context, idx) {
-              final it = items[idx];
-              final col = it['color'] as Color;
+              final item = displayedSubjects[idx];
+              final score = item['score'] as int;
+              final maxMarks = item['maxMarks'] as int;
+              final color = item['color'] as Color;
+              final summary = (item['summary'] ?? '').toString();
 
-              return Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                child: Row(
-                  children: [
-                    Container(
-                      width: 30,
-                      height: 30,
-                      decoration: BoxDecoration(
-                        color: col.withValues(alpha: 0.1),
-                        borderRadius: BorderRadius.circular(8),
-                      ),
-                      alignment: Alignment.center,
-                      child: Text(
-                        it['icon'] as String,
-                        style: const TextStyle(fontSize: 14),
-                      ),
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    item['title'] as String,
+                    style: const TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w700,
+                      color: Color(0xFF1E293B),
                     ),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Text(
-                            it['title'] as String,
-                            style: const TextStyle(
-                              fontSize: 13,
-                              fontWeight: FontWeight.w700,
-                              color: Color(0xFF0F172A),
-                            ),
-                          ),
-                          Text(
-                            it['subtitle'] as String,
-                            style: const TextStyle(
-                              fontSize: 11,
-                              color: Color(0xFF64748B),
-                              fontWeight: FontWeight.w500,
-                            ),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                        ],
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3.5),
-                      decoration: BoxDecoration(
-                        color: col.withValues(alpha: 0.1),
-                        borderRadius: BorderRadius.circular(6),
-                        border: Border.all(color: col.withValues(alpha: 0.2)),
-                      ),
-                      child: Text(
-                        it['mark'] as String,
-                        style: TextStyle(
-                          fontSize: 12,
-                          fontWeight: FontWeight.w800,
-                          color: col,
-                          letterSpacing: 0.2,
-                        ),
+                  ),
+                  if (summary.isNotEmpty) ...[
+                    const SizedBox(height: 2),
+                    Text(
+                      summary,
+                      style: const TextStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w500,
+                        color: Color(0xFF64748B),
                       ),
                     ),
                   ],
-                ),
+                  const SizedBox(height: 6),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: ClipRRect(
+                          borderRadius: BorderRadius.circular(4),
+                          child: LinearProgressIndicator(
+                            value: (score / maxMarks).clamp(0.0, 1.0),
+                            minHeight: 6.5,
+                            backgroundColor: const Color(0xFFF1F5F9),
+                            valueColor: AlwaysStoppedAnimation<Color>(color),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 14),
+                      Text(
+                        '$score/$maxMarks',
+                        style: const TextStyle(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w800,
+                          color: Color(0xFF1E293B),
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
               );
             },
           ),
-        ),
-      ],
+          if (subjects.length > 5) ...[
+            const SizedBox(height: 18),
+            SizedBox(
+              width: double.infinity,
+              height: 44,
+              child: ElevatedButton(
+                onPressed: () {
+                  setState(() => _showAllSubjects = !_showAllSubjects);
+                },
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: const Color(0xFF1E224F),
+                  foregroundColor: Colors.white,
+                  elevation: 0,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                ),
+                child: Text(
+                  _showAllSubjects
+                      ? 'SHOW LESS'
+                      : 'VIEW ALL (${subjects.length} RULES)',
+                  style: const TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w800,
+                    letterSpacing: 0.6,
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ],
+      ),
     );
+  }
+
+  List<Map<String, dynamic>> _getSubjectWiseList() {
+    final rules = (_reportData?['rules'] as List<dynamic>?) ?? [];
+    if (rules.isEmpty) return [];
+
+    Color getBarColor(int s) {
+      if (s >= 70) return const Color(0xFF22C55E); // Green
+      if (s >= 65) return const Color(0xFFF59E0B); // Amber
+      if (s >= 55) return const Color(0xFFEA580C); // Orange/Coral
+      return const Color(0xFFEF4444); // Red
+    }
+
+    return rules.map((r) {
+      final map = r is Map ? r : <String, dynamic>{};
+      final rawTitle = (map['title'] ?? '').toString();
+      // Remove leading emojis and strip legacy SLA label if cached rule titles had it
+      final cleanTitle = rawTitle
+          .replaceAll(RegExp(r'^[\u{1F300}-\u{1F9FF}\u{2600}-\u{26FF}\u{2700}-\u{27BF}\s]+', unicode: true), '')
+          .replaceAll(RegExp(r'\bSLA\b', caseSensitive: false), '')
+          .replaceAll(RegExp(r'\s{2,}'), ' ')
+          .trim();
+      final score = ((map['score'] as num?) ?? 0).round();
+      final maxMarks = ((map['maxMarks'] as num?) ?? 100).round();
+      final percent = maxMarks > 0 ? ((score / maxMarks) * 100).round() : score;
+      final summaryText = (map['summary'] ?? map['ratingLabel'] ?? '')
+          .toString()
+          .replaceAll(RegExp(r'\bSLA\b', caseSensitive: false), '')
+          .replaceAll(RegExp(r'\s{2,}'), ' ')
+          .trim();
+      return {
+        'title': cleanTitle.isNotEmpty ? cleanTitle : rawTitle,
+        'score': score,
+        'maxMarks': maxMarks,
+        'color': getBarColor(percent),
+        'summary': summaryText,
+      };
+    }).toList();
   }
 
   String _cleanBranchName(String raw) {
@@ -1767,25 +1757,23 @@ class _RankCardPageState extends State<RankCardPage> {
     // Resolve scope data
     Map<String, dynamic>? activeScopeData;
     String scopeTitle = 'Branch';
-    String scopeSubtitle = 'Classroom ranking among waiters at ${_branchName.isNotEmpty ? _branchName : "your branch"}';
+    String scopeSubtitle = 'Classroom ranking among ${_rolePlural.toLowerCase()} at ${_branchName.isNotEmpty ? _branchName : "your branch"}';
 
     if (_leaderboardScope == 'branch') {
       activeScopeData = _reportData?['branchRanking'] as Map<String, dynamic>?;
       scopeTitle = activeScopeData?['scopeName']?.toString() ?? (_branchName.isNotEmpty ? _branchName : 'Branch');
-      scopeSubtitle = 'All waiters at $scopeTitle branch';
+      scopeSubtitle = 'All ${_rolePlural.toLowerCase()} at $scopeTitle branch';
     } else if (_leaderboardScope == 'company') {
       activeScopeData = _reportData?['companyRanking'] as Map<String, dynamic>?;
       scopeTitle = activeScopeData?['scopeName']?.toString() ?? (_companyName.isNotEmpty ? _companyName : 'Blackforest Foods');
-      scopeSubtitle = 'All waiters in $scopeTitle across all branches';
+      scopeSubtitle = 'All ${_rolePlural.toLowerCase()} in $scopeTitle across all branches';
     } else {
       activeScopeData = _reportData?['overallRanking'] as Map<String, dynamic>?;
       scopeTitle = activeScopeData?['scopeName']?.toString() ?? 'All Companies & Branches';
-      scopeSubtitle = 'All waiters across all companies and all branches';
+      scopeSubtitle = 'All ${_rolePlural.toLowerCase()} across all companies and all branches';
     }
 
-    List<dynamic> rankingList = (activeScopeData?['rankingList'] as List<dynamic>?) ??
-        (_reportData?['rankingList'] as List<dynamic>?) ??
-        [];
+    List<dynamic> rankingList = (activeScopeData?['rankingList'] as List<dynamic>?) ?? [];
 
     if (rankingList.isEmpty) {
       final monthStr = DateFormat('yyyy-MM').format(_selectedMonth);
@@ -1797,6 +1785,18 @@ class _RankCardPageState extends State<RankCardPage> {
       } else {
         rankingList = (fallback['overallRanking']?['rankingList'] as List<dynamic>?) ?? [];
       }
+    }
+
+    // STRICT DEFENSIVE FILTER FOR BRANCH VIEW:
+    // When viewing branch scope, strictly isolate peers belonging to the user's branch
+    if (_leaderboardScope == 'branch') {
+      final targetBranchClean = _cleanBranchName(_branchName.isNotEmpty ? _branchName : scopeTitle).toLowerCase();
+      rankingList = rankingList.where((p) {
+        if (p is! Map) return false;
+        if (p['isCurrent'] == true) return true;
+        final pBranch = _cleanBranchName(p['branchName']?.toString() ?? '').toLowerCase();
+        return pBranch.isEmpty || pBranch == targetBranchClean;
+      }).toList();
     }
 
     if (rankingList.isEmpty && _reportData == null) return const SizedBox.shrink();
@@ -1995,7 +1995,7 @@ class _RankCardPageState extends State<RankCardPage> {
                             ),
                           ),
                           TextSpan(
-                            text: 'of $totalRanked Waiters',
+                            text: 'of $totalRanked $_rolePlural',
                             style: const TextStyle(
                               fontSize: 13,
                               fontWeight: FontWeight.w700,
@@ -2095,7 +2095,7 @@ class _RankCardPageState extends State<RankCardPage> {
                         ),
                         const SizedBox(width: 6),
                         Text(
-                          'ALL WAITERS (${rankingList.length})',
+                          'ALL ${_rolePlural.toUpperCase()} (${rankingList.length})',
                           style: const TextStyle(
                             fontSize: 11,
                             fontWeight: FontWeight.w800,
@@ -2137,7 +2137,7 @@ class _RankCardPageState extends State<RankCardPage> {
                 itemBuilder: (context, idx) {
                   final peer = rankingList[idx] as Map<String, dynamic>;
                   final rankNum = peer['rank'] ?? (idx + 1);
-                  final name = peer['name']?.toString() ?? 'Waiter';
+                  final name = peer['name']?.toString() ?? _roleSingular;
                   final score = (peer['score'] ?? 0) as num;
                   final isCurrent = peer['isCurrent'] == true;
                   final peerGrade = peer['grade']?.toString() ?? 'Grade A';
@@ -2383,5 +2383,166 @@ class _RankCardPageState extends State<RankCardPage> {
         ),
       ),
     );
+  }
+}
+
+
+class ScoreTrendPainter extends CustomPainter {
+  final List<double> values;
+  final List<String> xLabels;
+  final double maxY;
+  final double minY;
+
+  ScoreTrendPainter({
+    required this.values,
+    required this.xLabels,
+    this.maxY = 100,
+    this.minY = 0,
+  });
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (values.isEmpty) return;
+
+    const double leftPadding = 34.0;
+    const double rightPadding = 16.0;
+    const double topPadding = 12.0;
+    const double bottomPadding = 22.0;
+
+    final double plotWidth = size.width - leftPadding - rightPadding;
+    final double plotHeight = size.height - topPadding - bottomPadding;
+
+    if (plotWidth <= 0 || plotHeight <= 0) return;
+
+    final gridPaint = Paint()
+      ..color = const Color(0xFFE2E8F0)
+      ..strokeWidth = 1.0;
+
+    const textStyle = TextStyle(
+      fontSize: 10,
+      fontWeight: FontWeight.w600,
+      color: Color(0xFF94A3B8),
+    );
+
+    // 1. Draw horizontal grid lines & Y labels (100, 75, 50, 25, 0)
+    final yTicks = [100.0, 75.0, 50.0, 25.0, 0.0];
+    for (final tick in yTicks) {
+      final normY = (tick - minY) / (maxY - minY);
+      final y = topPadding + (1.0 - normY) * plotHeight;
+
+      if (tick > 0) {
+        canvas.drawLine(
+          Offset(leftPadding, y),
+          Offset(size.width - rightPadding, y),
+          gridPaint,
+        );
+      }
+
+      final tp = TextPainter(
+        text: TextSpan(text: tick.toInt().toString(), style: textStyle),
+        textDirection: TextDirection.ltr,
+      )..layout();
+      tp.paint(canvas, Offset(leftPadding - tp.width - 8, y - tp.height / 2));
+    }
+
+    // 2. Draw X labels
+    if (xLabels.isNotEmpty) {
+      final step = xLabels.length > 1 ? plotWidth / (xLabels.length - 1) : 0.0;
+      for (int i = 0; i < xLabels.length; i++) {
+        final x = leftPadding + (i * step);
+        final tp = TextPainter(
+          text: TextSpan(text: xLabels[i], style: textStyle),
+          textDirection: TextDirection.ltr,
+        )..layout();
+        double drawX = x - tp.width / 2;
+        if (i == 0) {
+          drawX = drawX.clamp(leftPadding - 6, size.width);
+        } else if (i == xLabels.length - 1) {
+          drawX = drawX.clamp(0.0, size.width - tp.width - 2);
+        }
+        tp.paint(canvas, Offset(drawX, size.height - tp.height));
+      }
+    }
+
+    // 3. Compute data point offsets
+    final List<Offset> points = [];
+    final xStep = values.length > 1 ? plotWidth / (values.length - 1) : 0.0;
+    for (int i = 0; i < values.length; i++) {
+      final val = values[i].clamp(minY, maxY);
+      final normY = (val - minY) / (maxY - minY);
+      final x = leftPadding + (i * xStep);
+      final y = topPadding + (1.0 - normY) * plotHeight;
+      points.add(Offset(x, y));
+    }
+
+    // 4. Fill gradient area under line
+    final fillPath = Path();
+    fillPath.moveTo(points.first.dx, topPadding + plotHeight);
+    fillPath.lineTo(points.first.dx, points.first.dy);
+    for (int i = 1; i < points.length; i++) {
+      fillPath.lineTo(points[i].dx, points[i].dy);
+    }
+    fillPath.lineTo(points.last.dx, topPadding + plotHeight);
+    fillPath.close();
+
+    final fillPaint = Paint()
+      ..shader = LinearGradient(
+        begin: Alignment.topCenter,
+        end: Alignment.bottomCenter,
+        colors: [
+          const Color(0xFF22C55E).withValues(alpha: 0.30),
+          const Color(0xFF22C55E).withValues(alpha: 0.02),
+        ],
+      ).createShader(Rect.fromLTWH(leftPadding, topPadding, plotWidth, plotHeight))
+      ..style = PaintingStyle.fill;
+
+    canvas.drawPath(fillPath, fillPaint);
+
+    // 5. Draw green trend line
+    final linePath = Path();
+    linePath.moveTo(points.first.dx, points.first.dy);
+    for (int i = 1; i < points.length; i++) {
+      linePath.lineTo(points[i].dx, points[i].dy);
+    }
+
+    final linePaint = Paint()
+      ..color = const Color(0xFF22C55E)
+      ..strokeWidth = 2.4
+      ..style = PaintingStyle.stroke
+      ..strokeCap = StrokeCap.round
+      ..strokeJoin = StrokeJoin.round;
+
+    canvas.drawPath(linePath, linePaint);
+
+    // 6. Draw dots on data points
+    final dotPaint = Paint()
+      ..color = const Color(0xFF22C55E)
+      ..style = PaintingStyle.fill;
+
+    for (int i = 0; i < points.length - 1; i++) {
+      canvas.drawCircle(points[i], 3.5, dotPaint);
+    }
+
+    // Last point highlighted with halo ring (like in mockup!)
+    final lastPt = points.last;
+    final outerHaloPaint = Paint()
+      ..color = const Color(0xFF22C55E).withValues(alpha: 0.35)
+      ..style = PaintingStyle.fill;
+    canvas.drawCircle(lastPt, 8.0, outerHaloPaint);
+
+    final innerCirclePaint = Paint()
+      ..color = const Color(0xFF16A34A)
+      ..style = PaintingStyle.fill;
+    canvas.drawCircle(lastPt, 4.8, innerCirclePaint);
+
+    final centerDotPaint = Paint()
+      ..color = Colors.white
+      ..style = PaintingStyle.fill;
+    canvas.drawCircle(lastPt, 2.0, centerDotPaint);
+  }
+
+  @override
+  bool shouldRepaint(covariant ScoreTrendPainter oldDelegate) {
+    return oldDelegate.values != values || oldDelegate.xLabels != xLabels;
   }
 }
