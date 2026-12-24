@@ -1,4 +1,6 @@
+import 'package:blackforest_app/app_grid_settings.dart';
 import 'package:blackforest_app/common_scaffold.dart';
+import 'package:blackforest_app/grid_options_settings_page.dart';
 import 'package:blackforest_app/api_server_prefs.dart';
 import 'package:blackforest_app/cart_provider.dart';
 import 'package:blackforest_app/kot_status_source_prefs.dart';
@@ -49,6 +51,7 @@ class _EmployeeSettingsPageState extends State<EmployeeSettingsPage> {
   @override
   void initState() {
     super.initState();
+    AppGridSettings.init();
     _loadSettingsSummary();
   }
 
@@ -1168,6 +1171,97 @@ class _EmployeeSettingsPageState extends State<EmployeeSettingsPage> {
     );
   }
 
+  Widget _buildGridOptionsMenuCard() {
+    final listenable = Listenable.merge([
+      AppGridSettings.stockOrderColumnCount,
+      AppGridSettings.stockReceivingColumnCount,
+      AppGridSettings.billingColumnCount,
+      AppGridSettings.returnOrderColumnCount,
+    ]);
+    return AnimatedBuilder(
+      animation: listenable,
+      builder: (context, _) {
+        final summary =
+            'Send ${AppGridSettings.stockOrderColumnCount.value}G • Receive ${AppGridSettings.stockReceivingColumnCount.value}G • Bill ${AppGridSettings.billingColumnCount.value}G • Return ${AppGridSettings.returnOrderColumnCount.value}G';
+        return Material(
+          color: Colors.white,
+          borderRadius: BorderRadius.circular(18),
+          child: InkWell(
+            borderRadius: BorderRadius.circular(18),
+            onTap: () {
+              Navigator.push(
+                context,
+                MaterialPageRoute(
+                  builder: (_) => const GridOptionsSettingsPage(),
+                ),
+              );
+            },
+            child: Container(
+              padding: const EdgeInsets.all(18),
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(18),
+                border: Border.all(color: Colors.grey.shade200),
+                boxShadow: [
+                  BoxShadow(
+                    color: Colors.black.withValues(alpha: 0.03),
+                    blurRadius: 12,
+                    offset: const Offset(0, 4),
+                  ),
+                ],
+              ),
+              child: Row(
+                children: [
+                  Container(
+                    padding: const EdgeInsets.all(10),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFF0F766E).withValues(alpha: 0.1),
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: const Icon(
+                      Icons.grid_view_rounded,
+                      color: Color(0xFF0F766E),
+                      size: 22,
+                    ),
+                  ),
+                  const SizedBox(width: 14),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Text(
+                          'Grid Options',
+                          style: TextStyle(
+                            fontSize: 16,
+                            fontWeight: FontWeight.w700,
+                            color: Colors.black87,
+                          ),
+                        ),
+                        const SizedBox(height: 4),
+                        Text(
+                          summary,
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            color: Colors.grey[600],
+                            fontWeight: FontWeight.w500,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  Icon(
+                    Icons.chevron_right_rounded,
+                    color: Colors.grey[500],
+                    size: 24,
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     return CommonScaffold(
@@ -1203,6 +1297,8 @@ class _EmployeeSettingsPageState extends State<EmployeeSettingsPage> {
             _buildKotStatusSourceCard(),
             const SizedBox(height: 16),
             _buildReviewPrintCard(),
+            const SizedBox(height: 16),
+            _buildGridOptionsMenuCard(),
             const SizedBox(height: 16),
             _buildBranchRadiusStatusCard(),
           ],

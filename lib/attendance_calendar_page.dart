@@ -2,8 +2,9 @@ import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import 'dart:convert';
 import 'package:http/http.dart' as http;
-import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'api_service.dart';
+import 'safe_secure_storage.dart';
 
 class AttendanceCalendarPage extends StatefulWidget {
   const AttendanceCalendarPage({super.key});
@@ -22,7 +23,7 @@ class _AttendanceCalendarPageState extends State<AttendanceCalendarPage> {
   Map<String, Map<String, dynamic>> _attendanceMap = {};
   bool _isLoading = true;
 
-  final _storage = const FlutterSecureStorage();
+  final _storage = const SafeSecureStorage();
 
   @override
   void initState() {
@@ -34,8 +35,13 @@ class _AttendanceCalendarPageState extends State<AttendanceCalendarPage> {
     setState(() => _isLoading = true);
     try {
       // We need the current user ID to filter (or query directly)
-      final userId = await _storage.read(key: 'userId');
-      final token = await _storage.read(key: 'token');
+      final prefs = await SharedPreferences.getInstance();
+      final userId = (await _storage.read(key: 'userId')) ??
+          prefs.getString('userId') ??
+          prefs.getString('user_id');
+      final token = (await _storage.read(key: 'token')) ??
+          prefs.getString('token') ??
+          prefs.getString('auth_token');
 
       // Query the attendance collection directly (fetch latest 100 for this user)
       final url = Uri.parse(

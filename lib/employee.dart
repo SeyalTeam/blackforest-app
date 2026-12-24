@@ -1,10 +1,10 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math' as math;
 import 'package:camera/camera.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:http/http.dart' as http;
 import 'package:http_parser/http_parser.dart';
@@ -16,20 +16,26 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'api_service.dart';
 import 'attendance_calendar_page.dart';
+import 'attendance_flow_pages.dart';
 import 'attendance_manager.dart';
 import 'camera_page.dart';
 import 'cart_provider.dart';
 import 'common_scaffold.dart';
 import 'daily_tasks_page.dart';
+import 'duty_end_page.dart';
+import 'duty_start_page.dart';
 import 'employee_settings_page.dart';
 import 'geofence_util.dart';
 import 'login_page.dart';
 import 'notification_service.dart';
 import 'rank_card_page.dart';
+import 'safe_secure_storage.dart';
 import 'session_prefs.dart';
 
 class EmployeePage extends StatefulWidget {
-  const EmployeePage({super.key});
+  final bool isLockedForAttendance;
+
+  const EmployeePage({super.key, this.isLockedForAttendance = false});
 
   @override
   State<EmployeePage> createState() => _EmployeePageState();
@@ -38,7 +44,23 @@ class EmployeePage extends StatefulWidget {
 typedef ProfilePage = EmployeePage;
 
 class _EmployeePageState extends State<EmployeePage> {
-  final _storage = const FlutterSecureStorage();
+  final _storage = const SafeSecureStorage();
+
+  Future<String?> _readTokenWithPrefsFallback() async {
+    final stored = (await _storage.read(key: 'token'))?.trim();
+    if (stored != null && stored.isNotEmpty) return stored;
+    final prefs = await SharedPreferences.getInstance();
+    final prefToken = (prefs.getString('token') ?? prefs.getString('auth_token'))?.trim();
+    return (prefToken != null && prefToken.isNotEmpty) ? prefToken : null;
+  }
+
+  Future<String?> _readUserIdWithPrefsFallback() async {
+    final stored = (await _storage.read(key: 'userId'))?.trim();
+    if (stored != null && stored.isNotEmpty) return stored;
+    final prefs = await SharedPreferences.getInstance();
+    final prefUserId = (prefs.getString('userId') ?? prefs.getString('user_id'))?.trim();
+    return (prefUserId != null && prefUserId.isNotEmpty) ? prefUserId : null;
+  }
   bool _profileLoading = false;
   String? _employeeName;
   String? _employeeRole;
@@ -62,6 +84,10 @@ class _EmployeePageState extends State<EmployeePage> {
   DateTime? _workStartTime;
   DateTime? _workCompletedTime;
   bool _isStartingWork = false;
+  bool _isTransitioningToCompleted = false;
+  String? _dutyStartPhotoUrl;
+  String? _dutyCompletePhotoUrl;
+  Map<String, dynamic>? _reportCardData;
 
   Timer? _timer;
   Timer? _geofenceTimer; // polls GPS every 60s while session is active
@@ -70,6 +96,7 @@ class _EmployeePageState extends State<EmployeePage> {
   StreamSubscription<String?>? _notificationSubscription;
   StreamSubscription<Map<String, dynamic>>? _attendanceManagerSub;
   Duration _workDuration = Duration.zero;
+  Duration? _shiftTargetDuration;
   Duration _breakDuration = Duration.zero;
   List<Map<String, dynamic>> _activities = [];
   String? _dayType; // 'full_day' | 'half_day' | null
@@ -148,6 +175,9 @@ class _EmployeePageState extends State<EmployeePage> {
       final cachedPunchIn = await _storage.read(key: 'activePunchIn');
       final cachedPastSecsStr = await _storage.read(key: 'pastWorkSeconds');
       final cachedBreakSecsStr = await _storage.read(key: 'totalBreakSeconds');
+      final cachedShiftSecsStr = await _storage.read(key: 'shiftDurationSeconds');
+      final cachedShiftSecs = int.tryParse(cachedShiftSecsStr ?? '') ??
+          prefs.getInt('shift_duration_seconds');
       final cachedGpsBranchName = prefs.getString('lastGpsBranchName');
 
       Duration initialWorkDuration = Duration.zero;
@@ -222,6 +252,9 @@ class _EmployeePageState extends State<EmployeePage> {
           if (initialBreakDuration > Duration.zero) {
             _breakDuration = initialBreakDuration;
           }
+          if (cachedShiftSecs != null && cachedShiftSecs > 0) {
+            _shiftTargetDuration = Duration(seconds: cachedShiftSecs);
+          }
           if (hasCachedActive) {
             _workDuration = initialWorkDuration;
             _hasActiveSession = true;
@@ -241,6 +274,7 @@ class _EmployeePageState extends State<EmployeePage> {
         _fetchEmployeeProfile(),
         _fetchAttendance(),
         _fetchDailyTasks(),
+        _fetchReportCard(),
       ]);
     } catch (e) {
       debugPrint('Error loading employee data: $e');
@@ -272,7 +306,7 @@ class _EmployeePageState extends State<EmployeePage> {
         ? normalizedInput
         : '/$normalizedInput';
 
-    return 'https://app.theblackforestcakes.com$relative';
+    return 'https://bfc.theblackforestcakes.com$relative';
   }
 
   Future<void> _fetchEmployeeProfile() async {
@@ -289,6 +323,9 @@ class _EmployeePageState extends State<EmployeePage> {
         final empDocId = (employee is Map ? (employee['id'] ?? employee['_id']) : user['employee'])?.toString();
         final phone = employee['phoneNumber']?.toString();
         final bName = branch['name']?.toString();
+        final int? shiftDurationSecs = employee is Map
+            ? _parseShiftDurationSeconds(Map<String, dynamic>.from(employee))
+            : null;
 
         final photo = employee['photo'];
         String? photoUrl;
@@ -464,6 +501,17 @@ class _EmployeePageState extends State<EmployeePage> {
         await prefs.setString('chef_assigned_category_ids_csv', chefCatIds.join(','));
         await prefs.setStringList('chef_assigned_category_names', chefCatNames);
 
+        if (shiftDurationSecs != null && shiftDurationSecs > 0) {
+          await _storage.write(
+            key: 'shiftDurationSeconds',
+            value: shiftDurationSecs.toString(),
+          );
+          await prefs.setInt('shift_duration_seconds', shiftDurationSecs);
+        } else {
+          await _storage.delete(key: 'shiftDurationSeconds');
+          await prefs.remove('shift_duration_seconds');
+        }
+
         if (mounted) {
           setState(() {
             if (name != null) _employeeName = name;
@@ -476,6 +524,10 @@ class _EmployeePageState extends State<EmployeePage> {
             _kitchenName = kName;
             if (resolvedUrl != null) _employeePhotoUrl = resolvedUrl;
             if (companyNames.isNotEmpty) _managerCompanyNames = companyNames;
+            _shiftTargetDuration =
+                (shiftDurationSecs != null && shiftDurationSecs > 0)
+                    ? Duration(seconds: shiftDurationSecs)
+                    : null;
             _chefCategoryNames = chefCatNames;
           });
         }
@@ -485,9 +537,89 @@ class _EmployeePageState extends State<EmployeePage> {
     }
   }
 
+  Future<void> _fetchReportCard() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final empDocId = (await _storage.read(key: 'employeeDocId')) ??
+          (await _storage.read(key: 'employeeId')) ??
+          prefs.getString('employee_id') ??
+          _employeeId ??
+          '';
+      final role = _employeeRole ?? (await _storage.read(key: 'userRole')) ?? prefs.getString('role') ?? '';
+      final branchId = (await _storage.read(key: 'userBranchId')) ?? prefs.getString('branchId') ?? '';
+      final branchName = _loginBranchName ?? _branchName ?? (await _storage.read(key: 'userBranchName')) ?? '';
+      final now = DateTime.now();
+      final monthStr = DateFormat('yyyy-MM').format(now);
+
+      final res = await ApiService.instance.fetchReportCardData(
+        employeeId: empDocId.isNotEmpty ? empDocId : null,
+        month: monthStr,
+        role: role.isNotEmpty ? role : null,
+        period: 'month',
+        branchId: branchId.isNotEmpty ? branchId : null,
+        branchName: branchName.isNotEmpty ? branchName : null,
+      );
+
+      if (mounted && res.isNotEmpty && res['error'] == null) {
+        final rules = (res['rules'] as List<dynamic>?) ?? [];
+        if (rules.isNotEmpty) {
+          final computedMax = rules.fold<num>(
+            0,
+            (sum, r) => sum + ((r is Map ? r['maxMarks'] : 100) as num? ?? 100),
+          );
+          final computedScore = rules.fold<num>(
+            0,
+            (sum, r) => sum + ((r is Map ? r['score'] : 0) as num? ?? 0),
+          );
+          res['totalMaxMarks'] = computedMax;
+          res['totalScore'] = computedScore;
+          if (computedMax > 0) {
+            res['overallScore'] = (computedScore / computedMax * 100).round();
+          }
+        }
+        setState(() {
+          _reportCardData = res;
+        });
+      }
+    } catch (e) {
+      debugPrint('Error fetching report card data in profile page: $e');
+    }
+  }
+
+  String _getGreeting() {
+    final hour = DateTime.now().hour;
+    if (hour < 12) return 'Good Morning';
+    if (hour < 17) return 'Good Afternoon';
+    return 'Good Evening';
+  }
+
+  String _getRoleAndBranchSubtitle() {
+    if (_employeeRole == 'manager' && _managerCompanyNames.isNotEmpty) {
+      final branch = _loginBranchName ?? _branchName ?? '';
+      return branch.isNotEmpty
+          ? '${_managerCompanyNames.join(' • ')} • $branch'
+          : _managerCompanyNames.join(' • ');
+    }
+    final roleStr = _employeeRole != null && _employeeRole!.isNotEmpty
+        ? _employeeRole![0].toUpperCase() + _employeeRole!.substring(1)
+        : 'Staff';
+    final branch = _loginBranchName ?? _branchName ?? '';
+    final roleLower = _employeeRole?.toLowerCase() ?? '';
+    if ((roleLower == 'chef' || roleLower == 'kitchen') &&
+        _kitchenName != null &&
+        _kitchenName!.isNotEmpty) {
+      final base = branch.isNotEmpty ? '$roleStr • $branch • $_kitchenName' : '$roleStr • $_kitchenName';
+      return _chefCategoryNames.isNotEmpty ? '$base (${_chefCategoryNames.join(', ')})' : base;
+    }
+    if (branch.isNotEmpty) {
+      return '$roleStr • $branch';
+    }
+    return roleStr;
+  }
+
   Future<void> _fetchAttendance() async {
-    final token = await _storage.read(key: 'token');
-    final userId = await _storage.read(key: 'userId');
+    final token = await _readTokenWithPrefsFallback();
+    final userId = await _readUserIdWithPrefsFallback();
 
     if (token == null || userId == null) {
       if (mounted) setState(() => _isFetchingInitialAttendance = false);
@@ -544,6 +676,24 @@ class _EmployeePageState extends State<EmployeePage> {
           _workStatus = firstDoc['workStatus']?.toString() ?? 'not_started';
           _workStartTime = _parseWorkTime(firstDoc['workStartTime']);
           _workCompletedTime = _parseWorkTime(firstDoc['workCompletedTime']);
+
+          final dutyPhotoObj = firstDoc['dutyStartPhoto'];
+          if (dutyPhotoObj is Map<String, dynamic> && dutyPhotoObj['url'] != null) {
+            _dutyStartPhotoUrl = _resolveApiAssetUrl(dutyPhotoObj['url'].toString());
+          } else if (dutyPhotoObj is String && dutyPhotoObj.isNotEmpty) {
+            _dutyStartPhotoUrl = _resolveApiAssetUrl(dutyPhotoObj);
+          } else {
+            _dutyStartPhotoUrl = null;
+          }
+
+          final dutyCompletePhotoObj = firstDoc['dutyCompletePhoto'];
+          if (dutyCompletePhotoObj is Map<String, dynamic> && dutyCompletePhotoObj['url'] != null) {
+            _dutyCompletePhotoUrl = _resolveApiAssetUrl(dutyCompletePhotoObj['url'].toString());
+          } else if (dutyCompletePhotoObj is String && dutyCompletePhotoObj.isNotEmpty) {
+            _dutyCompletePhotoUrl = _resolveApiAssetUrl(dutyCompletePhotoObj);
+          } else {
+            _dutyCompletePhotoUrl = null;
+          }
           
           final prefs = await SharedPreferences.getInstance();
           final lockedName = prefs.getString('lockedBranchName') ?? (await _storage.read(key: 'lockedBranchName'));
@@ -925,7 +1075,7 @@ class _EmployeePageState extends State<EmployeePage> {
     final uploadFile = await _prepareImageForUpload(file);
     if (!await uploadFile.exists()) return null;
 
-    final token = await _storage.read(key: 'token');
+    final token = await _readTokenWithPrefsFallback();
     if (token == null) return null;
 
     final filename = 'selfie_${DateTime.now().millisecondsSinceEpoch}.jpg';
@@ -1019,17 +1169,7 @@ class _EmployeePageState extends State<EmployeePage> {
     if (!isWatcher) {
       if (!mounted) return;
       final prefs = await SharedPreferences.getInstance();
-      final lockedBranchId = prefs.getString('lockedBranchId') ??
-          (await _storage.read(key: 'lockedBranchId')) ??
-          prefs.getString('userBranchId');
-      final lockedBranchName = prefs.getString('lockedBranchName') ??
-          (await _storage.read(key: 'lockedBranchName')) ??
-          prefs.getString('userBranchName');
-
-      final geo = await GeofenceUtil.checkLocationAndGeofence(
-        targetBranchId: lockedBranchId,
-        targetBranchName: lockedBranchName,
-      );
+      final geo = await GeofenceUtil.checkLocationAndGeofence();
       if (!geo.isInside && mounted) {
         // Show the same error message that isInsideAnyBranch would show
         ScaffoldMessenger.of(context).showSnackBar(
@@ -1039,37 +1179,26 @@ class _EmployeePageState extends State<EmployeePage> {
         return; // Block punch in if not inside branch circle
       }
       geofencePosition = geo.position;
-      geofenceBranchId = lockedBranchId ?? geo.branchId;
+      geofenceBranchId = geo.branchId ?? prefs.getString('userBranchId');
       if (geo.branchName != null && geo.branchName!.isNotEmpty) {
         await prefs.setString('lastGpsBranchName', geo.branchName!);
-        final isLocked = (prefs.getBool('isBranchLocked') ?? false) ||
-            (lockedBranchId != null && lockedBranchId.isNotEmpty);
-
-        if (!isLocked) {
-          await prefs.setString('branchName', geo.branchName!);
-          await prefs.setString('userBranchName', geo.branchName!);
-          await _storage.write(key: 'userBranchName', value: geo.branchName!);
-          if (geo.branchId != null && geo.branchId!.isNotEmpty) {
-            await prefs.setString('branchId', geo.branchId!);
-            await _storage.write(key: 'userBranchId', value: geo.branchId!);
-          }
-          if (mounted) {
-            setState(() {
-              _gpsBranchName = geo.branchName;
-              _branchName = geo.branchName;
-              _loginBranchName = geo.branchName;
-              if (_kitchenName != null &&
-                  !_kitchenName!.toLowerCase().contains(geo.branchName!.toLowerCase())) {
-                _kitchenName = null;
-              }
-            });
-          }
-        } else {
-          if (mounted) {
-            setState(() {
-              _gpsBranchName = geo.branchName;
-            });
-          }
+        await prefs.setString('branchName', geo.branchName!);
+        await prefs.setString('userBranchName', geo.branchName!);
+        await _storage.write(key: 'userBranchName', value: geo.branchName!);
+        if (geo.branchId != null && geo.branchId!.isNotEmpty) {
+          await prefs.setString('branchId', geo.branchId!);
+          await _storage.write(key: 'userBranchId', value: geo.branchId!);
+        }
+        if (mounted) {
+          setState(() {
+            _gpsBranchName = geo.branchName;
+            _branchName = geo.branchName;
+            _loginBranchName = geo.branchName;
+            if (_kitchenName != null &&
+                !_kitchenName!.toLowerCase().contains(geo.branchName!.toLowerCase())) {
+              _kitchenName = null;
+            }
+          });
         }
       }
     }
@@ -1116,8 +1245,8 @@ class _EmployeePageState extends State<EmployeePage> {
   }
 
   Future<void> _punchIn(String mediaId, {bool isAuto = false, Position? position, String? branchId}) async {
-    final token = await _storage.read(key: 'token');
-    final userId = await _storage.read(key: 'userId');
+    final token = await _readTokenWithPrefsFallback();
+    final userId = await _readUserIdWithPrefsFallback();
     if (token == null || userId == null) return;
 
     // Use the position that was already fetched during the geofence check.
@@ -1162,31 +1291,7 @@ class _EmployeePageState extends State<EmployeePage> {
           body: jsonEncode({'activities': updatedActivities}),
         );
         if (response.statusCode == 200) {
-          if (mounted) {
-            setState(() {
-              _hasActiveSession = true;
-              _isProcessingPunch = false;
-            });
-            ScaffoldMessenger.of(context).showSnackBar(
-              const SnackBar(
-                content: Text(
-                  'Successfully punched in! All sections are now unlocked.',
-                ),
-              ),
-            );
-          }
-          unawaited(AttendanceManager.setPunchedInState(
-            true,
-            punchInTime: now.toIso8601String(),
-          ));
-          _lastPunchOutType = null;
-          unawaited(_storage.delete(key: 'lastPunchOutType'));
-          // Fast parallel background refresh without blocking the user
-          unawaited(Future.wait([
-            _fetchEmployeeProfile(),
-            _fetchAttendance(),
-            _fetchDailyTasks(),
-          ]));
+          await _handlePunchInSuccess(now, mediaId);
         }
       } else {
         final localMidnight = DateTime(now.year, now.month, now.day);
@@ -1210,31 +1315,7 @@ class _EmployeePageState extends State<EmployeePage> {
           }),
         );
         if (response.statusCode == 200 || response.statusCode == 201) {
-          if (mounted) {
-            setState(() {
-              _hasActiveSession = true;
-              _isProcessingPunch = false;
-            });
-            ScaffoldMessenger.of(context).showSnackBar(
-              const SnackBar(
-                content: Text(
-                  'Successfully punched in! All sections are now unlocked.',
-                ),
-              ),
-            );
-          }
-          unawaited(AttendanceManager.setPunchedInState(
-            true,
-            punchInTime: now.toIso8601String(),
-          ));
-          _lastPunchOutType = null;
-          unawaited(_storage.delete(key: 'lastPunchOutType'));
-          // Fast parallel background refresh without blocking the user
-          unawaited(Future.wait([
-            _fetchEmployeeProfile(),
-            _fetchAttendance(),
-            _fetchDailyTasks(),
-          ]));
+          await _handlePunchInSuccess(now, mediaId);
         }
       }
     } catch (e) {
@@ -1245,6 +1326,63 @@ class _EmployeePageState extends State<EmployeePage> {
           _isProcessingPunch = false;
         });
       }
+    }
+  }
+
+  Future<void> _handlePunchInSuccess(DateTime now, String mediaId) async {
+    if (widget.isLockedForAttendance && mounted) {
+      setState(() {
+        _hasActiveSession = true;
+        _isProcessingPunch = false;
+        _isTransitioningToCompleted = true;
+      });
+    } else if (mounted) {
+      setState(() {
+        _hasActiveSession = true;
+        _isProcessingPunch = false;
+      });
+    }
+
+    await AttendanceManager.setPunchedInState(
+      true,
+      punchInTime: now.toIso8601String(),
+    );
+    _lastPunchOutType = null;
+    await _storage.delete(key: 'lastPunchOutType');
+
+    if (widget.isLockedForAttendance) {
+      await _fetchAttendance();
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).clearSnackBars();
+      Navigator.of(context).pushReplacement(
+        MaterialPageRoute(
+          builder: (_) => AttendanceCompletedPage(
+            employeeName: _employeeName ?? 'Team Member',
+            employeeRole: _employeeRole ?? '',
+            branchName: _loginBranchName ?? _branchName ?? 'Branch',
+            punchInTime: now,
+            attendanceId: _attendanceDocId,
+            punchInMediaId: mediaId,
+            needsStartWork: _workStatus == 'not_started',
+          ),
+        ),
+      );
+    } else {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+              'Successfully punched in! All sections are now unlocked.',
+            ),
+          ),
+        );
+      }
+      unawaited(Future.wait([
+        _fetchEmployeeProfile(),
+        _fetchAttendance(),
+        _fetchDailyTasks(),
+        _fetchReportCard(),
+      ]));
     }
   }
 
@@ -1269,23 +1407,10 @@ class _EmployeePageState extends State<EmployeePage> {
     await AttendanceManager.instance.checkNow();
     try {
       final prefs = await SharedPreferences.getInstance();
-      final lockedBranchId = prefs.getString('lockedBranchId') ??
-          (await _storage.read(key: 'lockedBranchId')) ??
-          prefs.getString('userBranchId');
-      final lockedBranchName = prefs.getString('lockedBranchName') ??
-          (await _storage.read(key: 'lockedBranchName')) ??
-          prefs.getString('userBranchName');
-
-      final geo = await GeofenceUtil.checkLocationAndGeofence(
-        targetBranchId: lockedBranchId,
-        targetBranchName: lockedBranchName,
-      );
+      final geo = await GeofenceUtil.checkLocationAndGeofence();
       if (geo.branchName != null && geo.branchName!.isNotEmpty) {
         await prefs.setString('lastGpsBranchName', geo.branchName!);
-        final isLocked = (prefs.getBool('isBranchLocked') ?? false) ||
-            (lockedBranchId != null && lockedBranchId.isNotEmpty);
-
-        if (!isLocked) {
+        if (geo.isInside) {
           await prefs.setString('branchName', geo.branchName!);
           await prefs.setString('userBranchName', geo.branchName!);
           await _storage.write(key: 'userBranchName', value: geo.branchName!);
@@ -1304,12 +1429,6 @@ class _EmployeePageState extends State<EmployeePage> {
               }
             });
           }
-        } else {
-          if (mounted) {
-            setState(() {
-              _gpsBranchName = geo.branchName;
-            });
-          }
         }
       }
     } catch (_) {}
@@ -1322,8 +1441,8 @@ class _EmployeePageState extends State<EmployeePage> {
       _isProcessingPunch = true;
     });
 
-    final token = await _storage.read(key: 'token');
-    final userId = await _storage.read(key: 'userId');
+    final token = await _readTokenWithPrefsFallback();
+    final userId = await _readUserIdWithPrefsFallback();
     if (token == null || userId == null) {
       setState(() => _isProcessingPunch = false);
       return;
@@ -1521,7 +1640,7 @@ class _EmployeePageState extends State<EmployeePage> {
         return;
       }
 
-      final token = await _storage.read(key: 'token');
+      final token = await _readTokenWithPrefsFallback();
       if (token == null || _attendanceDocId == null) return;
 
       final updatedActivities = List.from(_rawActivities);
@@ -1643,7 +1762,7 @@ class _EmployeePageState extends State<EmployeePage> {
 
     setState(() => _isProcessingPunch = true);
 
-    final token = await _storage.read(key: 'token');
+    final token = await _readTokenWithPrefsFallback();
     if (token == null) {
       setState(() => _isProcessingPunch = false);
       return;
@@ -1767,8 +1886,72 @@ class _EmployeePageState extends State<EmployeePage> {
       _isProcessingPunch = true;
     });
 
-    final token = await _storage.read(key: 'token');
-    if (token == null) return;
+    // Enforce completion of all pending non-random daily tasks before manual punch out
+    try {
+      final tasksRes = await ApiService.instance.fetchMyDailyTasks();
+      if (tasksRes['success'] == true && tasksRes['tasks'] is List) {
+        final rawTasks = List<Map<String, dynamic>>.from(
+          (tasksRes['tasks'] as List).map(
+            (e) => Map<String, dynamic>.from(e as Map),
+          ),
+        );
+        final nonRandomTasks = rawTasks
+            .where(
+              (t) =>
+                  (t['frequency']?.toString() ?? '').toLowerCase().trim() !=
+                  'random',
+            )
+            .toList();
+
+        final pendingTasks = nonRandomTasks.where((t) {
+          final status = t['status']?.toString().toLowerCase().trim();
+          final hasStatus = status != null && status.isNotEmpty;
+          final completedFlag = t['completed'] == true;
+          return !hasStatus && !completedFlag;
+        }).toList();
+
+        if (pendingTasks.isNotEmpty) {
+          if (mounted) {
+            setState(() {
+              _isProcessingPunch = false;
+            });
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(
+                content: Text(
+                  'You have ${pendingTasks.length} pending task(s)! Complete them first, then tap Punch Out again.',
+                ),
+                backgroundColor: const Color(0xFFEA580C),
+                duration: const Duration(seconds: 4),
+              ),
+            );
+            await Navigator.push(
+              context,
+              MaterialPageRoute(
+                builder: (context) => DailyTasksPage(
+                  attendanceId: _attendanceDocId,
+                  isMandatoryPunchOutGate: true,
+                ),
+              ),
+            );
+            await _fetchAttendance();
+            await _fetchDailyTasks();
+          }
+          return;
+        }
+      }
+    } catch (e) {
+      debugPrint('Error checking pending tasks before punch out: $e');
+    }
+
+    final token = await _readTokenWithPrefsFallback();
+    if (token == null) {
+      if (mounted) {
+        setState(() {
+          _isProcessingPunch = false;
+        });
+      }
+      return;
+    }
 
     try {
       final updatedActivities = List.from(_rawActivities);
@@ -1801,23 +1984,40 @@ class _EmployeePageState extends State<EmployeePage> {
       );
 
       if (response.statusCode == 200) {
+        if (_workStatus != 'completed') {
+          try {
+            final cwRes = await ApiService.instance.completeWork(
+              attendanceId: _attendanceDocId,
+            );
+            if (cwRes['success'] == true && mounted) {
+              setState(() {
+                _workStatus = 'completed';
+                _workCompletedTime = DateTime.now();
+              });
+            }
+          } catch (cwErr) {
+            debugPrint('completeWork after punch-out error: $cwErr');
+          }
+        }
         if (mounted) {
           setState(() {
             _hasActiveSession = false;
             _isProcessingPunch = false;
           });
           ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(content: Text('Successfully punched out!')),
+            const SnackBar(
+              content: Text('All tasks verified & successfully punched out!'),
+            ),
           );
         }
         unawaited(AttendanceManager.setPunchedInState(false));
         _autoPunchInFired = false;
         _lastPunchOutType = 'manual';
         unawaited(_storage.write(key: 'lastPunchOutType', value: 'manual'));
-        // Fast parallel background refresh without blocking the user
         unawaited(Future.wait([
           _fetchEmployeeProfile(),
           _fetchAttendance(),
+          _fetchDailyTasks(),
         ]));
       }
     } catch (e) {
@@ -1910,10 +2110,55 @@ class _EmployeePageState extends State<EmployeePage> {
 
   @override
   Widget build(BuildContext context) {
+    if (widget.isLockedForAttendance) {
+      if (!_hasActiveSession ||
+          _isProcessingPunch ||
+          _isTransitioningToCompleted) {
+        return PopScope(
+          canPop: false,
+          onPopInvokedWithResult: (didPop, result) {
+            if (didPop) return;
+            ScaffoldMessenger.of(context).clearSnackBars();
+            ScaffoldMessenger.of(context).showSnackBar(
+              const SnackBar(
+                content: Text(
+                  'Please punch in attendance to start your work.',
+                ),
+                backgroundColor: Colors.black87,
+                behavior: SnackBarBehavior.floating,
+              ),
+            );
+          },
+          child: _buildLockedAttendanceOnlyScaffold(),
+        );
+      }
+
+      return AttendanceCompletedPage(
+        employeeName: _employeeName ?? 'Team Member',
+        employeeRole: _employeeRole ?? '',
+        branchName: _loginBranchName ?? _branchName ?? 'Branch',
+        punchInTime: DateTime.now(),
+        attendanceId: _attendanceDocId,
+        needsStartWork: _workStatus == 'not_started',
+      );
+    }
+
     return CommonScaffold(
       title: 'Profile',
       pageType: PageType.employee,
       appBarActions: [
+        IconButton(
+          icon: const Icon(Icons.refresh_rounded),
+          tooltip: 'Refresh',
+          onPressed: () async {
+            await _fetchEmployeeProfile();
+            await _fetchAttendance();
+            await _fetchDailyTasks();
+            await _fetchReportCard();
+            _autoPunchInFired = false;
+            await _checkGeofence();
+          },
+        ),
         IconButton(
           icon: const Icon(Icons.settings_outlined),
           tooltip: 'Settings',
@@ -1923,920 +2168,1372 @@ class _EmployeePageState extends State<EmployeePage> {
       body: Container(
         width: double.infinity,
         height: double.infinity,
-        color: const Color(0xFFF8F9FA),
+        decoration: AttendanceFlowTheme.pageGradient,
         child: AnimatedCrossFade(
           duration: const Duration(milliseconds: 250),
           crossFadeState: _profileLoading
               ? CrossFadeState.showFirst
               : CrossFadeState.showSecond,
           firstChild: const Center(
-            child: CircularProgressIndicator(color: Colors.blue),
+            child: CircularProgressIndicator(
+              color: AttendanceFlowTheme.pinkGlow,
+            ),
           ),
           secondChild: RefreshIndicator(
-                onRefresh: () async {
-                  await _fetchEmployeeProfile();
-                  await _fetchAttendance();
-                  await _fetchDailyTasks();
-                  _autoPunchInFired = false;
-                  await _checkGeofence();
-                },
-                child: SingleChildScrollView(
-                  physics: const AlwaysScrollableScrollPhysics(),
-                  padding: const EdgeInsets.fromLTRB(24, 10, 24, 40),
-                  child: Column(
-                    children: [
-                      GestureDetector(
-                        onTap: _hasActiveSession
-                            ? (!_activeSessionHasPhoto
-                                  ? _attachSelfieToActiveSession
-                                  : null)
-                            : _capturePhoto,
-                        child: Stack(
-                          alignment: Alignment.center,
-                          children: [
-                            Container(
-                              padding: const EdgeInsets.all(4),
-                              decoration: BoxDecoration(
-                                shape: BoxShape.circle,
-                                border: Border.all(
-                                  color: _hasActiveSession
-                                      ? (_activeSessionHasPhoto
-                                            ? Colors.green
-                                            : Colors.red)
-                                      : Colors.grey[300]!,
-                                  width: _hasActiveSession ? 3 : 2,
-                                ),
-                                boxShadow: [
-                                  BoxShadow(
-                                    color: Colors.black.withValues(alpha: 0.05),
-                                    blurRadius: 20,
-                                    spreadRadius: 5,
-                                  ),
-                                ],
-                              ),
-                              child: CircleAvatar(
-                                radius: 50,
-                                backgroundColor: Colors.white,
-                                backgroundImage: _capturedPunchInPhoto != null
-                                    ? FileImage(_capturedPunchInPhoto!)
-                                          as ImageProvider
-                                    : (_employeePhotoUrl != null &&
-                                              _employeePhotoUrl!.isNotEmpty
-                                          ? NetworkImage(_employeePhotoUrl!)
-                                          : null),
-                                child:
-                                    _capturedPunchInPhoto == null &&
-                                        (_employeePhotoUrl == null ||
-                                            _employeePhotoUrl!.isEmpty)
-                                    ? Icon(
-                                        Icons.person,
-                                        size: 50,
-                                        color: Colors.grey[400],
-                                      )
-                                    : null,
-                              ),
-                            ),
-                            if (!_hasActiveSession && !_isProcessingPunch)
-                              Positioned(
-                                bottom: 0,
-                                right: 0,
-                                child: Container(
-                                  padding: const EdgeInsets.all(4),
-                                  decoration: const BoxDecoration(
-                                    color: Colors.blue,
-                                    shape: BoxShape.circle,
-                                  ),
-                                  child: const Icon(
-                                    Icons.camera_alt,
-                                    color: Colors.white,
-                                    size: 18,
-                                  ),
-                                ),
-                              ),
-                            if (_hasActiveSession && !_activeSessionHasPhoto)
-                              Positioned(
-                                bottom: 0,
-                                right: 0,
-                                child: Container(
-                                  padding: const EdgeInsets.all(6),
-                                  decoration: const BoxDecoration(
-                                    color: Colors.red,
-                                    shape: BoxShape.circle,
-                                  ),
-                                  child: const Icon(
-                                    Icons.add_a_photo,
-                                    color: Colors.white,
-                                    size: 18,
-                                  ),
-                                ),
-                              ),
-                          ],
-                        ),
+            color: AttendanceFlowTheme.pinkGlow,
+            onRefresh: () async {
+              await _fetchEmployeeProfile();
+              await _fetchAttendance();
+              await _fetchDailyTasks();
+              await _fetchReportCard();
+              _autoPunchInFired = false;
+              await _checkGeofence();
+            },
+            child: SingleChildScrollView(
+              physics: const AlwaysScrollableScrollPhysics(),
+              child: Column(
+                children: [
+                  _buildPurpleTopHeader(),
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 12, 16, 32),
+                    child: Column(
+                      children: [
+                        _buildLivePerformanceCard(),
+                        const SizedBox(height: 14),
+                        _buildSquareGrid(),
+                        const SizedBox(height: 14),
+                        _buildPunchAndLogoutSection(),
+                        _buildRoutineTasksSection(),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  int? _parseShiftDurationSeconds(Map<String, dynamic> emp) {
+    final rawHours = emp['workingHours'];
+    final numHours = rawHours is num
+        ? rawHours.toDouble()
+        : double.tryParse(rawHours?.toString() ?? '');
+    if (numHours != null && numHours > 0) {
+      return (numHours * 3600).round();
+    }
+
+    int? parseTimeMinutes(dynamic raw) {
+      if (raw == null) return null;
+      final normalized = raw.toString().trim().replaceAll('_', ':');
+      final parts = normalized.split(':');
+      if (parts.length < 2) return null;
+      final h = int.tryParse(parts[0]);
+      final m = int.tryParse(parts[1]);
+      if (h == null || m == null) return null;
+      return (h * 60) + m;
+    }
+
+    final inMins = parseTimeMinutes(emp['loginTime']);
+    final outMins = parseTimeMinutes(emp['logoutTime']);
+    if (inMins != null && outMins != null) {
+      var diffMins = outMins - inMins;
+      if (diffMins <= 0) {
+        diffMins += 24 * 60; // Overnight shift
+      }
+      return diffMins * 60;
+    }
+    return null;
+  }
+
+  Widget _buildPurpleTopHeader() {
+    final shiftTarget = _shiftTargetDuration;
+    final bool hasShiftTarget = shiftTarget != null && shiftTarget > Duration.zero;
+    final bool isOvertime = hasShiftTarget && _workDuration >= shiftTarget;
+    final Duration displayDuration = !hasShiftTarget
+        ? _workDuration
+        : (isOvertime ? (_workDuration - shiftTarget) : (shiftTarget - _workDuration));
+
+    final hours = _formatTwoDigits(displayDuration.inHours);
+    final minutes = _formatTwoDigits(displayDuration.inMinutes % 60);
+    final seconds = _formatTwoDigits(displayDuration.inSeconds % 60);
+    final timerText = isOvertime ? '+$hours:$minutes:$seconds' : '$hours:$minutes:$seconds';
+    final timerLabel = !hasShiftTarget
+        ? 'WORKED'
+        : (isOvertime ? 'OVERTIME' : 'SHIFT LEFT');
+    final Color timerColor = isOvertime ? const Color(0xFFFDE047) : Colors.white;
+
+    return Container(
+      margin: const EdgeInsets.fromLTRB(16, 12, 16, 2),
+      decoration: BoxDecoration(
+        gradient: const LinearGradient(
+          colors: [
+            Color(0xFF6A118E),
+            Color(0xFFD90479),
+          ],
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+        ),
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(
+          color: Colors.white.withValues(alpha: 0.62),
+          width: 1.4,
+        ),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: 0.42),
+            blurRadius: 16,
+            offset: const Offset(0, 7),
+          ),
+          BoxShadow(
+            color: AttendanceFlowTheme.pinkGlow.withValues(alpha: 0.42),
+            blurRadius: 18,
+            spreadRadius: 1,
+            offset: const Offset(0, 2),
+          ),
+        ],
+      ),
+      padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.center,
+        children: [
+          GestureDetector(
+            onTap: _hasActiveSession
+                ? (!_activeSessionHasPhoto
+                      ? _attachSelfieToActiveSession
+                      : null)
+                : _capturePhoto,
+            child: Stack(
+              clipBehavior: Clip.none,
+              children: [
+                Container(
+                  width: 50,
+                  height: 50,
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(
+                      color: _hasActiveSession
+                          ? (_activeSessionHasPhoto
+                                ? const Color(0xFF10B981)
+                                : const Color(0xFFEF4444))
+                          : Colors.white.withValues(alpha: 0.85),
+                      width: 2.0,
+                    ),
+                    boxShadow: [
+                      BoxShadow(
+                        color: Colors.black.withValues(alpha: 0.15),
+                        blurRadius: 8,
+                        offset: const Offset(0, 2),
                       ),
-                      AnimatedSize(
-                        duration: const Duration(milliseconds: 300),
-                        curve: Curves.easeInOut,
-                        child: (_hasActiveSession && !_activeSessionHasPhoto)
-                            ? Padding(
-                                padding: const EdgeInsets.only(top: 12),
-                                child: GestureDetector(
-                                  onTap: _attachSelfieToActiveSession,
-                                  child: Container(
-                                    width: double.infinity,
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 14,
-                                      vertical: 10,
-                                    ),
-                                    decoration: BoxDecoration(
-                                      color: const Color(0xFFFFEBEE),
-                                      borderRadius: BorderRadius.circular(14),
-                                      border: Border.all(
-                                        color: Colors.redAccent,
-                                        width: 1.5,
-                                      ),
-                                    ),
-                                    child: Row(
-                                      children: [
-                                        Container(
-                                          padding: const EdgeInsets.all(7),
-                                          decoration: const BoxDecoration(
-                                            color: Colors.red,
-                                            shape: BoxShape.circle,
-                                          ),
-                                          child: const Icon(
-                                            Icons.warning_amber_rounded,
-                                            color: Colors.white,
-                                            size: 18,
-                                          ),
-                                        ),
-                                        const SizedBox(width: 12),
-                                        const Expanded(
-                                          child: Column(
-                                            crossAxisAlignment:
-                                                CrossAxisAlignment.start,
-                                            children: [
-                                              Text(
-                                                'Selfie Required for Punch-In',
-                                                style: TextStyle(
-                                                  color: Colors.red,
-                                                  fontWeight: FontWeight.bold,
-                                                  fontSize: 14,
-                                                ),
-                                              ),
-                                              SizedBox(height: 2),
-                                              Text(
-                                                'Tap here to add selfie. Punch-out is blocked until added.',
-                                                style: TextStyle(
-                                                  color: Colors.black87,
-                                                  fontSize: 12,
-                                                ),
-                                              ),
-                                            ],
-                                          ),
-                                        ),
-                                        const Icon(
-                                          Icons.camera_alt,
-                                          color: Colors.red,
-                                          size: 20,
-                                        ),
-                                      ],
-                                    ),
+                    ],
+                  ),
+                  child: ClipRRect(
+                    borderRadius: BorderRadius.circular(12),
+                    child: _capturedPunchInPhoto != null
+                        ? Image.file(_capturedPunchInPhoto!, fit: BoxFit.cover)
+                        : (_employeePhotoUrl != null &&
+                                _employeePhotoUrl!.isNotEmpty
+                            ? Image.network(
+                                _employeePhotoUrl!,
+                                fit: BoxFit.cover,
+                                errorBuilder: (_, __, ___) => Container(
+                                  color: Colors.white24,
+                                  child: const Icon(
+                                    Icons.person,
+                                    color: Colors.white,
+                                    size: 26,
                                   ),
                                 ),
                               )
-                            : const SizedBox.shrink(),
-                      ),
-                      const SizedBox(height: 15),
-                      Wrap(
-                        alignment: WrapAlignment.center,
-                        crossAxisAlignment: WrapCrossAlignment.center,
-                        spacing: 8,
-                        runSpacing: 8,
-                        children: [
-                          if (_employeeId != null && _employeeId!.isNotEmpty)
-                            Text(
-                              'ID: $_employeeId',
-                              style: TextStyle(
-                                color: Colors.grey[600],
-                                fontSize: 14,
-                                fontWeight: FontWeight.w500,
-                              ),
-                            ),
-                          Text(
-                            _employeeName ?? 'User',
-                            style: const TextStyle(
-                              color: Colors.black87,
-                              fontSize: 24,
-                              fontWeight: FontWeight.bold,
-                              letterSpacing: 0.5,
-                            ),
-                          ),
-                          Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 8,
-                              vertical: 2,
-                            ),
-                            decoration: BoxDecoration(
-                              color: Colors.grey[100],
-                              borderRadius: BorderRadius.circular(8),
-                              border: Border.all(color: Colors.grey[300]!),
-                            ),
-                            child: Text(
-                              (_employeeRole ?? 'Role').toUpperCase(),
-                              style: TextStyle(
-                                color: Colors.grey[700],
-                                fontSize: 10,
-                                fontWeight: FontWeight.bold,
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 8),
-                      if (_isFetchingInitialAttendance)
-                        const Padding(
-                          padding: EdgeInsets.only(top: 8.0),
-                          child: SizedBox(
-                            height: 16,
-                            width: 16,
-                            child: CircularProgressIndicator(strokeWidth: 2),
-                          ),
-                        )
-                      else if (_employeeRole == 'manager' &&
-                          _managerCompanyNames.isNotEmpty) ...[
-                        Text(
-                          _managerCompanyNames.join(' • '),
-                          style: const TextStyle(
-                            color: Colors.blue,
-                            fontSize: 14,
-                            fontWeight: FontWeight.w600,
-                          ),
-                          textAlign: TextAlign.center,
-                        ),
-                        if (_effectiveBranch() != null && _effectiveBranch()!.isNotEmpty) ...[
-                          const SizedBox(height: 2),
-                          Text(
-                            _effectiveBranch()!,
-                            style: TextStyle(
-                              color: Colors.grey[600],
-                              fontSize: 13,
-                              fontWeight: FontWeight.w500,
-                            ),
-                            textAlign: TextAlign.center,
-                          ),
-                        ],
-                      ]
-                      else if ((_employeeRole?.toLowerCase() == 'chef' ||
-                              _employeeRole?.toLowerCase() == 'kitchen') &&
-                          _kitchenName != null &&
-                          _kitchenName!.isNotEmpty &&
-                          (_effectiveBranch() == null ||
-                              _kitchenName!.toLowerCase().contains(_effectiveBranch()!.toLowerCase()) ||
-                              _effectiveBranch()!.toLowerCase().contains(_kitchenName!.toLowerCase()))) ...[
-                        Text(
-                          _kitchenName!,
-                          style: const TextStyle(
-                            color: Colors.blue,
-                            fontSize: 16,
-                            fontWeight: FontWeight.w600,
-                          ),
-                          textAlign: TextAlign.center,
-                        ),
-                        if (_effectiveBranch() != null &&
-                            _effectiveBranch()!.isNotEmpty &&
-                            _effectiveBranch()!.toLowerCase() != _kitchenName!.toLowerCase()) ...[
-                          const SizedBox(height: 2),
-                          Text(
-                            _effectiveBranch()!,
-                            style: TextStyle(
-                              color: Colors.grey[600],
-                              fontSize: 13,
-                              fontWeight: FontWeight.w500,
-                            ),
-                            textAlign: TextAlign.center,
-                          ),
-                        ],
-                        if (_chefCategoryNames.isNotEmpty) ...[
-                          const SizedBox(height: 4),
-                          Text(
-                            'Categories: ${_chefCategoryNames.join(', ')}',
-                            style: TextStyle(
-                              color: Colors.grey[700],
-                              fontSize: 12,
-                              fontWeight: FontWeight.w500,
-                            ),
-                            textAlign: TextAlign.center,
-                          ),
-                        ] else if (_employeeRole?.toLowerCase() == 'chef') ...[
-                          const SizedBox(height: 4),
-                          const Text(
-                            'No categories assigned',
-                            style: TextStyle(
-                              color: Colors.orange,
-                              fontSize: 12,
-                              fontWeight: FontWeight.w500,
-                            ),
-                            textAlign: TextAlign.center,
-                          ),
-                        ],
-                      ]
-                      else if (_effectiveBranch() != null && _effectiveBranch()!.isNotEmpty) ...[
-                        Text(
-                          _effectiveBranch()!,
-                          style: const TextStyle(
-                            color: Colors.blue,
-                            fontSize: 16,
-                            fontWeight: FontWeight.w600,
-                          ),
-                          textAlign: TextAlign.center,
-                        ),
-                        if ((_employeeRole?.toLowerCase() == 'chef' ||
-                                _employeeRole?.toLowerCase() == 'kitchen')) ...[
-                          if (_chefCategoryNames.isNotEmpty) ...[
-                            const SizedBox(height: 4),
-                            Text(
-                              'Categories: ${_chefCategoryNames.join(', ')}',
-                              style: TextStyle(
-                                color: Colors.grey[700],
-                                fontSize: 12,
-                                fontWeight: FontWeight.w500,
-                              ),
-                              textAlign: TextAlign.center,
-                            ),
-                          ] else if (_employeeRole?.toLowerCase() == 'chef') ...[
-                            const SizedBox(height: 4),
-                            const Text(
-                              'No categories assigned',
-                              style: TextStyle(
-                                color: Colors.orange,
-                                fontSize: 12,
-                                fontWeight: FontWeight.w500,
-                              ),
-                              textAlign: TextAlign.center,
-                            ),
-                          ],
-                        ],
-                      ],
-                      if (_gpsBranchName != null &&
-                          _gpsBranchName!.isNotEmpty) ...[
-                        const SizedBox(height: 6),
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 10,
-                            vertical: 4,
-                          ),
-                          decoration: BoxDecoration(
-                            color: const Color(0xFFE8F5E9),
-                            borderRadius: BorderRadius.circular(20),
-                            border: Border.all(
-                              color: const Color(0xFFA5D6A7),
-                            ),
-                          ),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              const Icon(
-                                Icons.location_on,
-                                color: Color(0xFF2E7D32),
-                                size: 14,
-                              ),
-                              const SizedBox(width: 4),
-                              Text(
-                                'GPS Punch-In: $_gpsBranchName',
-                                style: const TextStyle(
-                                  color: Color(0xFF1B5E20),
-                                  fontSize: 13,
-                                  fontWeight: FontWeight.bold,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ],
-
-                      const SizedBox(height: 16),
-                      if (!_hasActiveSession) ...[
-                        Container(
-                          width: double.infinity,
-                          margin: const EdgeInsets.only(bottom: 16),
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 14,
-                            vertical: 10,
-                          ),
-                          decoration: BoxDecoration(
-                            color: const Color(0xFFE3F2FD),
-                            borderRadius: BorderRadius.circular(14),
-                            border: Border.all(color: const Color(0xFF90CAF9)),
-                          ),
-                          child: Row(
-                            children: [
-                              Container(
-                                padding: const EdgeInsets.all(6),
-                                decoration: const BoxDecoration(
-                                  color: Color(0xFF1976D2),
-                                  shape: BoxShape.circle,
-                                ),
+                            : Container(
+                                color: Colors.white24,
                                 child: const Icon(
-                                  Icons.my_location,
+                                  Icons.person,
                                   color: Colors.white,
-                                  size: 16,
-                                ),
-                              ),
-                              const SizedBox(width: 10),
-                              Expanded(
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Text(
-                                      _lastPunchOutType == 'auto'
-                                          ? 'Auto Punch-In Ready (Auto Punched Out)'
-                                          : 'Punched Out (Manual)',
-                                      style: const TextStyle(
-                                        color: Color(0xFF0D47A1),
-                                        fontWeight: FontWeight.bold,
-                                        fontSize: 13,
-                                      ),
-                                    ),
-                                    Text(
-                                      _lastPunchOutType == 'auto'
-                                          ? 'Will auto punch-in when you enter branch'
-                                          : 'Manual punch out active. Use camera to punch in.',
-                                      style: const TextStyle(
-                                        color: Color(0xFF1565C0),
-                                        fontSize: 11,
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              ),
-                              ElevatedButton(
-                                style: ElevatedButton.styleFrom(
-                                  backgroundColor: const Color(0xFF1976D2),
-                                  foregroundColor: Colors.white,
-                                  elevation: 0,
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 12,
-                                    vertical: 6,
-                                  ),
-                                  minimumSize: Size.zero,
-                                  tapTargetSize:
-                                      MaterialTapTargetSize.shrinkWrap,
-                                  shape: RoundedRectangleBorder(
-                                    borderRadius: BorderRadius.circular(8),
-                                  ),
-                                ),
-                                onPressed: _isProcessingPunch
-                                    ? null
-                                    : () => _checkGeofence(),
-                                child: _isProcessingPunch
-                                    ? const SizedBox(
-                                        width: 14,
-                                        height: 14,
-                                        child: CircularProgressIndicator(
-                                          color: Colors.white,
-                                          strokeWidth: 2,
-                                        ),
-                                      )
-                                    : const Text(
-                                        'Check Now',
-                                        style: TextStyle(
-                                          fontSize: 11,
-                                          fontWeight: FontWeight.bold,
-                                        ),
-                                      ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ],
-                      Container(
-                        width: double.infinity,
-                        padding: const EdgeInsets.symmetric(
-                          vertical: 10,
-                          horizontal: 20,
-                        ),
-                        decoration: BoxDecoration(
-                          color: Colors.black,
-                          borderRadius: BorderRadius.circular(16),
-                          boxShadow: [
-                            BoxShadow(
-                              color: Colors.black.withValues(alpha: 0.2),
-                              blurRadius: 10,
-                              offset: const Offset(0, 4),
-                            ),
-                          ],
-                        ),
-                        child: Column(
-                          children: [
-                            const Text(
-                              'Working Hours',
-                              style: TextStyle(
-                                color: Colors.white70,
-                                fontSize: 14,
-                                fontWeight: FontWeight.w400,
-                              ),
-                            ),
-                            const SizedBox(height: 5),
-                            Row(
-                              mainAxisAlignment: MainAxisAlignment.center,
-                              children: [
-                                _buildTimeBox(
-                                  _formatTwoDigits(_workDuration.inHours),
-                                  'Hour',
-                                ),
-                                const Text(
-                                  ':',
-                                  style: TextStyle(
-                                    color: Colors.white70,
-                                    fontSize: 28,
-                                    fontWeight: FontWeight.w300,
-                                  ),
-                                ),
-                                _buildTimeBox(
-                                  _formatTwoDigits(
-                                    _workDuration.inMinutes % 60,
-                                  ),
-                                  'Min',
-                                ),
-                                const Text(
-                                  ':',
-                                  style: TextStyle(
-                                    color: Colors.white70,
-                                    fontSize: 28,
-                                    fontWeight: FontWeight.w300,
-                                  ),
-                                ),
-                                _buildTimeBox(
-                                  _formatTwoDigits(
-                                    _workDuration.inSeconds % 60,
-                                  ),
-                                  'Sec',
-                                ),
-                              ],
-                            ),
-                            if (_dayType != null) ...[
-                              const SizedBox(height: 12),
-                              Container(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 20,
-                                  vertical: 6,
-                                ),
-                                decoration: BoxDecoration(
-                                  color: _dayType == 'full_day'
-                                      ? Colors.green.withValues(alpha: 0.25)
-                                      : Colors.orange.withValues(alpha: 0.25),
-                                  borderRadius: BorderRadius.circular(30),
-                                  border: Border.all(
-                                    color: _dayType == 'full_day'
-                                        ? Colors.greenAccent
-                                        : Colors.orangeAccent,
-                                    width: 1.5,
-                                  ),
-                                ),
-                                child: Row(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    Icon(
-                                      _dayType == 'full_day'
-                                          ? Icons.check_circle_rounded
-                                          : Icons.warning_amber_rounded,
-                                      color: _dayType == 'full_day'
-                                          ? Colors.greenAccent
-                                          : Colors.orangeAccent,
-                                      size: 16,
-                                    ),
-                                    const SizedBox(width: 6),
-                                    Text(
-                                      _dayType == 'full_day'
-                                          ? 'Full Day'
-                                          : 'Half Day',
-                                      style: TextStyle(
-                                        color: _dayType == 'full_day'
-                                            ? Colors.greenAccent
-                                            : Colors.orangeAccent,
-                                        fontWeight: FontWeight.w700,
-                                        fontSize: 14,
-                                        letterSpacing: 0.5,
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              ),
-                            ],
-                          ],
-                        ),
-                      ),
-
-                      const SizedBox(height: 16),
-
-                      if (!_hasActiveSession &&
-                          _capturedPunchInPhoto != null) ...[
-                        SizedBox(
-                          width: double.infinity,
-                          height: 50,
-                          child: ElevatedButton.icon(
-                            onPressed: _isProcessingPunch
-                                ? null
-                                : () => _submitPunchIn(isAuto: false),
-                            style: ElevatedButton.styleFrom(
-                              backgroundColor: Colors.green,
-                              foregroundColor: Colors.white,
-                              shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(12),
-                              ),
-                            ),
-                            icon: _isProcessingPunch
-                                ? const SizedBox(
-                                    width: 20,
-                                    height: 20,
-                                    child: CircularProgressIndicator(
-                                      color: Colors.white,
-                                      strokeWidth: 2,
-                                    ),
-                                  )
-                                : const Icon(Icons.login, size: 20),
-                            label: Text(
-                              _isProcessingPunch
-                                  ? 'Punching in...'
-                                  : 'Punch In',
-                              style: const TextStyle(
-                                fontSize: 16,
-                                fontWeight: FontWeight.w700,
-                              ),
-                            ),
-                          ),
-                        ),
-                        const SizedBox(height: 16),
-                      ],
-
-                      AnimatedSize(
-                        duration: const Duration(milliseconds: 300),
-                        curve: Curves.easeInOut,
-                        child: (_breakDuration > Duration.zero)
-                            ? Padding(
-                                padding: const EdgeInsets.only(bottom: 16),
-                                child: SizedBox(
-                                  height: 52,
-                                  child: Container(
-                                    width: double.infinity,
-                                    padding: const EdgeInsets.symmetric(horizontal: 20),
-                                    decoration: BoxDecoration(
-                                      color: const Color(0xFFFFE0B2),
-                                      borderRadius: BorderRadius.circular(16),
-                                      boxShadow: [
-                                        BoxShadow(
-                                          color: Colors.orange.withValues(alpha: 0.15),
-                                          blurRadius: 8,
-                                          offset: const Offset(0, 3),
-                                        ),
-                                      ],
-                                    ),
-                                    child: Row(
-                                      children: [
-                                        Container(
-                                          padding: const EdgeInsets.all(7),
-                                          decoration: BoxDecoration(
-                                            color: Colors.orange[800],
-                                            shape: BoxShape.circle,
-                                          ),
-                                          child: const Icon(
-                                            Icons.coffee,
-                                            color: Colors.white,
-                                            size: 18,
-                                          ),
-                                        ),
-                                        const SizedBox(width: 14),
-                                        Text(
-                                          'Total Break  ',
-                                          style: TextStyle(
-                                            color: Colors.orange[900],
-                                            fontWeight: FontWeight.w600,
-                                            fontSize: 13,
-                                          ),
-                                        ),
-                                        const Spacer(),
-                                        Text(
-                                          '${_formatTwoDigits(_breakDuration.inHours)}h : ${_formatTwoDigits(_breakDuration.inMinutes % 60)}m',
-                                          style: TextStyle(
-                                            color: Colors.orange[900],
-                                            fontWeight: FontWeight.w900,
-                                            fontSize: 22,
-                                            letterSpacing: 1.5,
-                                          ),
-                                        ),
-                                      ],
-                                    ),
-                                  ),
-                                ),
-                              )
-                            : const SizedBox.shrink(),
-                      ),
-
-                      SizedBox(
-                        width: double.infinity,
-                        child: FilledButton.icon(
-                          style: FilledButton.styleFrom(
-                            backgroundColor: _hasActiveSession
-                                ? Colors.orange[800]
-                                : const Color(0xFFD32F2F),
-                            foregroundColor: Colors.white,
-                            minimumSize: const Size.fromHeight(52),
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(14),
-                            ),
-                          ),
-                          onPressed: (_isLoggingOut || _isProcessingPunch)
-                              ? null
-                              : (_hasActiveSession
-                                    ? _punchOut
-                                    : _confirmLogout),
-                          icon: (_isLoggingOut || _isProcessingPunch)
-                              ? const SizedBox(
-                                  width: 18,
-                                  height: 18,
-                                  child: CircularProgressIndicator(
-                                    strokeWidth: 2,
-                                    valueColor: AlwaysStoppedAnimation<Color>(
-                                      Colors.white,
-                                    ),
-                                  ),
-                                )
-                              : Icon(
-                                  _hasActiveSession
-                                      ? Icons.punch_clock
-                                      : Icons.logout_rounded,
-                                  size: 20,
-                                ),
-                          label: Text(
-                            _isProcessingPunch
-                                ? 'Processing...'
-                                : _isLoggingOut
-                                ? 'Logging out...'
-                                : (_hasActiveSession ? 'Punch Out' : 'Logout'),
-                            style: const TextStyle(
-                              fontSize: 16,
-                              fontWeight: FontWeight.w700,
-                            ),
-                          ),
-                        ),
-                      ),
-
-                      _buildWorkStatusSection(),
-
-                      _buildRoutineTasksSection(),
-
-                      const SizedBox(height: 24),
-                      GestureDetector(
-                        onTap: () {
-                          Navigator.push(
-                            context,
-                            MaterialPageRoute(
-                              builder: (context) =>
-                                  const AttendanceCalendarPage(),
-                            ),
-                          );
-                        },
-                        child: Container(
-                          width: double.infinity,
-                          padding: const EdgeInsets.all(16),
-                          decoration: BoxDecoration(
-                            color: Colors.white,
-                            borderRadius: BorderRadius.circular(12),
-                            boxShadow: [
-                              BoxShadow(
-                                color: Colors.black.withValues(alpha: 0.05),
-                                blurRadius: 10,
-                                offset: const Offset(0, 4),
-                              ),
-                            ],
-                            border: Border.all(color: Colors.grey[200]!),
-                          ),
-                          child: Row(
-                            children: [
-                              Container(
-                                padding: const EdgeInsets.all(12),
-                                decoration: BoxDecoration(
-                                  color: Colors.blue.withValues(alpha: 0.1),
-                                  shape: BoxShape.circle,
-                                ),
-                                child: const Icon(
-                                  Icons.calendar_month,
-                                  color: Colors.blue,
-                                ),
-                              ),
-                              const SizedBox(width: 16),
-                              Expanded(
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    const Text(
-                                      'Attendance & Activity',
-                                      style: TextStyle(
-                                        fontSize: 18,
-                                        fontWeight: FontWeight.bold,
-                                        color: Colors.black87,
-                                      ),
-                                    ),
-                                    const SizedBox(height: 4),
-                                    Text(
-                                      'View your history and calendar',
-                                      style: TextStyle(
-                                        fontSize: 13,
-                                        color: Colors.grey[600],
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              ),
-                              Icon(
-                                Icons.arrow_forward_ios,
-                                color: Colors.grey[400],
-                                size: 16,
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
-
-                      const SizedBox(height: 16),
-                      GestureDetector(
-                        onTap: () {
-                          Navigator.push(
-                            context,
-                            MaterialPageRoute(
-                              builder: (context) => const RankCardPage(),
-                            ),
-                          );
-                        },
-                        child: Container(
-                          width: double.infinity,
-                          padding: const EdgeInsets.all(16),
-                          decoration: BoxDecoration(
-                            color: Colors.white,
-                            borderRadius: BorderRadius.circular(12),
-                            boxShadow: [
-                              BoxShadow(
-                                color: Colors.black.withValues(alpha: 0.05),
-                                blurRadius: 10,
-                                offset: const Offset(0, 4),
-                              ),
-                            ],
-                            border: Border.all(color: Colors.grey[200]!),
-                          ),
-                          child: Row(
-                            children: [
-                              Container(
-                                padding: const EdgeInsets.all(12),
-                                decoration: BoxDecoration(
-                                  color: const Color(0xFFD97706).withValues(alpha: 0.12),
-                                  shape: BoxShape.circle,
-                                ),
-                                child: const Icon(
-                                  Icons.military_tech,
-                                  color: Color(0xFFD97706),
                                   size: 26,
                                 ),
+                              )),
+                  ),
+                ),
+                Positioned(
+                  bottom: -2,
+                  right: -2,
+                  child: Container(
+                    padding: const EdgeInsets.all(3.5),
+                    decoration: BoxDecoration(
+                      color: _hasActiveSession && !_activeSessionHasPhoto
+                          ? const Color(0xFFEF4444)
+                          : const Color(0xFF2563EB),
+                      shape: BoxShape.circle,
+                      border: Border.all(color: Colors.white, width: 1.2),
+                    ),
+                    child: Icon(
+                      _hasActiveSession && !_activeSessionHasPhoto
+                          ? Icons.add_a_photo
+                          : Icons.camera_alt,
+                      color: Colors.white,
+                      size: 11,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  _getGreeting(),
+                  style: TextStyle(
+                    color: Colors.white.withValues(alpha: 0.85),
+                    fontSize: 12,
+                    fontWeight: FontWeight.w500,
+                    letterSpacing: 0.2,
+                  ),
+                ),
+                const SizedBox(height: 1),
+                Text(
+                  _employeeName ?? 'User',
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontSize: 17,
+                    fontWeight: FontWeight.w800,
+                    letterSpacing: -0.3,
+                  ),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                const SizedBox(height: 1),
+                Text(
+                  _getRoleAndBranchSubtitle(),
+                  style: TextStyle(
+                    color: Colors.white.withValues(alpha: 0.8),
+                    fontSize: 11,
+                    fontWeight: FontWeight.w500,
+                  ),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 8),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+            decoration: BoxDecoration(
+              color: Colors.black.withValues(alpha: 0.34),
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(
+                color: isOvertime
+                    ? const Color(0xFFFDE047).withValues(alpha: 0.75)
+                    : Colors.white.withValues(alpha: 0.55),
+                width: 1.2,
+              ),
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.end,
+              children: [
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Container(
+                      width: 7.5,
+                      height: 7.5,
+                      decoration: BoxDecoration(
+                        color: _hasActiveSession
+                            ? (isOvertime
+                                  ? const Color(0xFFFDE047)
+                                  : const Color(0xFF4ADE80))
+                            : const Color(0xFF94A3B8),
+                        shape: BoxShape.circle,
+                        boxShadow: _hasActiveSession
+                            ? [
+                                BoxShadow(
+                                  color: (isOvertime
+                                          ? const Color(0xFFFDE047)
+                                          : const Color(0xFF4ADE80))
+                                      .withValues(alpha: 0.65),
+                                  blurRadius: 5,
+                                  spreadRadius: 1.2,
+                                ),
+                              ]
+                            : null,
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    Text(
+                      timerText,
+                      style: TextStyle(
+                        color: timerColor,
+                        fontSize: 17,
+                        fontWeight: FontWeight.w900,
+                        letterSpacing: 0.6,
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 1),
+                Text(
+                  timerLabel,
+                  style: TextStyle(
+                    color: isOvertime
+                        ? const Color(0xFFFDE047)
+                        : Colors.white.withValues(alpha: 0.78),
+                    fontSize: 9.5,
+                    fontWeight: FontWeight.w800,
+                    letterSpacing: 0.8,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildLivePerformanceCard() {
+    final overallScore = (_reportCardData?['overallScore'] ?? 0) as num;
+    final rules = _reportCardData?['rules'] as List<dynamic>? ?? [];
+    final totalMax = _reportCardData?['totalMaxMarks'] != null
+        ? (_reportCardData!['totalMaxMarks'] as num)
+        : (rules.isNotEmpty
+            ? rules.fold<num>(
+                0,
+                (sum, r) =>
+                    sum + ((r is Map ? r['maxMarks'] : 100) as num? ?? 100),
+              )
+            : 1000);
+    final totalScore = _reportCardData?['totalScore'] != null
+        ? (_reportCardData!['totalScore'] as num)
+        : (rules.isNotEmpty
+            ? rules.fold<num>(
+                0,
+                (sum, r) => sum + ((r is Map ? r['score'] : 0) as num? ?? 0),
+              )
+            : ((overallScore / 100) * totalMax).round());
+
+    final double percentage = totalMax > 0 ? (totalScore / totalMax) : 0.0;
+    final double progress = percentage.clamp(0.0, 1.0);
+    final scoreStr = totalScore % 1 == 0
+        ? totalScore.toInt().toString()
+        : totalScore.toStringAsFixed(1);
+    final totalMaxStr = totalMax % 1 == 0
+        ? totalMax.toInt().toString()
+        : totalMax.toStringAsFixed(0);
+
+    String statusTag;
+    Color statusColor;
+    if (percentage >= 0.85) {
+      statusTag = 'EXCELLENT';
+      statusColor = const Color(0xFF10B981);
+    } else if (percentage >= 0.70) {
+      statusTag = 'TARGET MET';
+      statusColor = const Color(0xFF10B981);
+    } else if (percentage >= 0.50) {
+      statusTag = 'GOOD';
+      statusColor = const Color(0xFF10B981);
+    } else if (percentage >= 0.35) {
+      statusTag = 'AVERAGE';
+      statusColor = const Color(0xFFF59E0B);
+    } else {
+      statusTag = 'NEEDS FOCUS';
+      statusColor = const Color(0xFFEF4444);
+    }
+
+    final todayChange = _reportCardData?['todayChange']?.toString() ??
+        '+${(totalScore * 0.05).round() > 0 ? (totalScore * 0.05).round() : 10}';
+    final weekChange = _reportCardData?['weekChange']?.toString() ??
+        '+${(totalScore * 0.15).round() > 0 ? (totalScore * 0.15).round() : 34}';
+    final monthChange = _reportCardData?['monthChange']?.toString() ??
+        '+${(totalScore * 0.25).round() > 0 ? (totalScore * 0.25).round() : 63}';
+
+    return Container(
+      width: double.infinity,
+      decoration: BoxDecoration(
+        gradient: const LinearGradient(
+          colors: [Color(0xFFE6DAFA), Color(0xFFD3C0F2)],
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+        ),
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: const Color(0xFFC0A5EE), width: 1.2),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: 0.32),
+            blurRadius: 14,
+            offset: const Offset(0, 6),
+          ),
+          BoxShadow(
+            color: AttendanceFlowTheme.pinkGlow.withValues(alpha: 0.14),
+            blurRadius: 10,
+            offset: const Offset(0, 2),
+          ),
+        ],
+      ),
+      child: Material(
+        color: Colors.transparent,
+        borderRadius: BorderRadius.circular(16),
+        child: InkWell(
+          borderRadius: BorderRadius.circular(16),
+          onTap: () {
+            Navigator.push(
+              context,
+              MaterialPageRoute(
+                builder: (context) => const RankCardPage(),
+              ),
+            ).then((_) => _fetchReportCard());
+          },
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+            child: Column(
+              children: [
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    const SizedBox(width: 20),
+                    const Text(
+                      'LIVE PERFORMANCE SCORE',
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w800,
+                        color: Color(0xFF1E293B),
+                        letterSpacing: 0.6,
+                      ),
+                    ),
+                    Container(
+                      padding: const EdgeInsets.all(3),
+                      decoration: const BoxDecoration(
+                        color: Color(0xFFF1F5F9),
+                        shape: BoxShape.circle,
+                      ),
+                      child: const Icon(
+                        Icons.arrow_forward_ios_rounded,
+                        size: 10,
+                        color: Color(0xFF94A3B8),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 6),
+                SizedBox(
+                  width: 210,
+                  height: 145,
+                  child: Stack(
+                    alignment: Alignment.center,
+                    children: [
+                      CustomPaint(
+                        size: const Size(210, 145),
+                        painter: _PerformanceSpeedometerGauge(
+                          progress: progress,
+                        ),
+                      ),
+                      Positioned(
+                        top: 30,
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Text(
+                              scoreStr,
+                              style: const TextStyle(
+                                fontSize: 36,
+                                fontWeight: FontWeight.w900,
+                                color: Color(0xFF1E293B),
+                                height: 1.0,
+                                letterSpacing: -0.5,
                               ),
-                              const SizedBox(width: 16),
-                              Expanded(
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    const Text(
-                                      'Rank Card',
-                                      style: TextStyle(
-                                        fontSize: 18,
-                                        fontWeight: FontWeight.bold,
-                                        color: Colors.black87,
-                                      ),
-                                    ),
-                                    const SizedBox(height: 4),
-                                    Text(
-                                      'Progress report card & rank standing',
-                                      style: TextStyle(
-                                        fontSize: 13,
-                                        color: Colors.grey[600],
-                                      ),
-                                    ),
-                                  ],
+                            ),
+                            const SizedBox(height: 3),
+                            Text(
+                              '/$totalMaxStr',
+                              style: const TextStyle(
+                                fontSize: 13,
+                                fontWeight: FontWeight.w700,
+                                color: Color(0xFF64748B),
+                                height: 1.0,
+                              ),
+                            ),
+                            const SizedBox(height: 6),
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 10,
+                                vertical: 3,
+                              ),
+                              decoration: BoxDecoration(
+                                color: statusColor.withValues(alpha: 0.12),
+                                borderRadius: BorderRadius.circular(16),
+                              ),
+                              child: Text(
+                                statusTag,
+                                style: TextStyle(
+                                  fontSize: 10.5,
+                                  fontWeight: FontWeight.w900,
+                                  color: statusColor,
+                                  letterSpacing: 0.8,
                                 ),
                               ),
-                              Icon(
-                                Icons.arrow_forward_ios,
-                                color: Colors.grey[400],
-                                size: 16,
-                              ),
-                            ],
-                          ),
+                            ),
+                          ],
                         ),
                       ),
                     ],
                   ),
                 ),
+                Padding(
+                  padding: const EdgeInsets.only(top: 10),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: _buildMiniStatBox(
+                          label: "Today's Change",
+                          value: todayChange.startsWith('+')
+                              ? todayChange
+                              : '+$todayChange',
+                          color: const Color(0xFF10B981),
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: _buildMiniStatBox(
+                          label: 'This Week',
+                          value: weekChange.startsWith('+')
+                              ? weekChange
+                              : '+$weekChange',
+                          color: const Color(0xFF10B981),
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: _buildMiniStatBox(
+                          label: 'This Month',
+                          value: monthChange.startsWith('+')
+                              ? monthChange
+                              : '+$monthChange',
+                          color: const Color(0xFF10B981),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildMiniStatBox({
+    required String label,
+    required String value,
+    required Color color,
+  }) {
+    return Container(
+      padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 4),
+      decoration: BoxDecoration(
+        color: const Color(0xFFF8FAFC),
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: const Color(0xFFE2E8F0)),
+      ),
+      child: Column(
+        children: [
+          Text(
+            label,
+            style: const TextStyle(
+              fontSize: 10,
+              fontWeight: FontWeight.w600,
+              color: Color(0xFF64748B),
+            ),
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            textAlign: TextAlign.center,
+          ),
+          const SizedBox(height: 2),
+          Text(
+            value,
+            style: TextStyle(
+              fontSize: 14.5,
+              fontWeight: FontWeight.w900,
+              color: color,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildSquareGrid() {
+    return Column(
+      children: [
+        Row(
+          children: [
+            Expanded(
+              child: _buildSquareGridItem(
+                icon: _workStatus == 'completed'
+                    ? Icons.check_circle_rounded
+                    : (_workStatus == 'in_progress'
+                        ? Icons.hourglass_top_rounded
+                        : Icons.play_arrow_rounded),
+                iconBgColor: _workStatus == 'completed'
+                    ? const Color(0xFF2E7D32)
+                    : (_workStatus == 'in_progress'
+                        ? const Color(0xFFFB8C00)
+                        : const Color(0xFF00C853)),
+                label: _workStatus == 'completed'
+                    ? 'Duty Done'
+                    : (_workStatus == 'in_progress' ? 'End Duty' : 'Duty Start'),
+                onTap: () {
+                  if (_workStatus == 'not_started') {
+                    Navigator.push(
+                      context,
+                      MaterialPageRoute(
+                        builder: (context) => DutyStartPage(
+                          attendanceId: _attendanceDocId,
+                          branchName:
+                              _loginBranchName ?? _branchName ?? 'Branch',
+                          employeePhotoUrl: _employeePhotoUrl,
+                          dutyStartPhotoUrl: _dutyStartPhotoUrl,
+                          initialSelfie: _capturedPunchInPhoto,
+                          hasActiveSession: _hasActiveSession,
+                          isAlreadyStarted: false,
+                          dutyStartTime: _workStartTime,
+                          onPunchInRequired: (photo) async {
+                            _capturedPunchInPhoto = photo;
+                            await _submitPunchIn(isAuto: false);
+                          },
+                          onStartDuty: _handleStartWork,
+                        ),
+                      ),
+                    ).then((_) {
+                      _fetchAttendance();
+                      _fetchDailyTasks();
+                    });
+                  } else if (_workStatus == 'in_progress') {
+                    Navigator.push(
+                      context,
+                      MaterialPageRoute(
+                        builder: (context) => DutyEndPage(
+                          attendanceId: _attendanceDocId,
+                          branchName:
+                              _loginBranchName ?? _branchName ?? 'Branch',
+                          employeePhotoUrl: _employeePhotoUrl,
+                          dutyCompletePhotoUrl: _dutyCompletePhotoUrl,
+                          completedTasks: _dailyTasks
+                              .where(
+                                (t) =>
+                                    (t['frequency']?.toString() ?? '')
+                                            .toLowerCase()
+                                            .trim() !=
+                                        'random' &&
+                                    (t['completed'] == true ||
+                                        t['status'] == 'completed' ||
+                                        t['status'] == 'yes' ||
+                                        t['status'] == 'no' ||
+                                        t['status'] == 'no_complaint'),
+                              )
+                              .toList(),
+                          onDutyEnded: () async {
+                            setState(() {
+                              _workStatus = 'completed';
+                              _workCompletedTime = DateTime.now();
+                            });
+                            await _fetchAttendance();
+                            await _fetchDailyTasks();
+                          },
+                        ),
+                      ),
+                    ).then((_) {
+                      _fetchAttendance();
+                      _fetchDailyTasks();
+                    });
+                  } else {
+                    Navigator.push(
+                      context,
+                      MaterialPageRoute(
+                        builder: (context) =>
+                            DailyTasksPage(attendanceId: _attendanceDocId),
+                      ),
+                    ).then((_) {
+                      _fetchAttendance();
+                      _fetchDailyTasks();
+                    });
+                  }
+                },
+              ),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: _buildSquareGridItem(
+                icon: Icons.speed_rounded,
+                iconBgColor: const Color(0xFF7C3AED),
+                label: 'My Score',
+                onTap: () {
+                  Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                      builder: (context) => const RankCardPage(),
+                    ),
+                  ).then((_) => _fetchReportCard());
+                },
+              ),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: _buildSquareGridItem(
+                icon: Icons.assignment_turned_in_rounded,
+                iconBgColor: const Color(0xFFEA580C),
+                label: 'My Tasks',
+                onTap: () {
+                  Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                      builder: (context) =>
+                          DailyTasksPage(attendanceId: _attendanceDocId),
+                    ),
+                  ).then((_) {
+                    _fetchAttendance();
+                    _fetchDailyTasks();
+                  });
+                },
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 12),
+        Row(
+          children: [
+            Expanded(
+              child: _buildSquareGridItem(
+                icon: Icons.coffee_rounded,
+                iconBgColor: const Color(0xFFD97706),
+                label: 'Break / Lunch',
+                onTap: () => _showActivitiesBottomSheet(context),
+              ),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: _buildSquareGridItem(
+                icon: Icons.calendar_month_rounded,
+                iconBgColor: const Color(0xFFE11D48),
+                label: 'Attendance',
+                onTap: () {
+                  Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                      builder: (context) => const AttendanceCalendarPage(),
+                    ),
+                  );
+                },
+              ),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: _buildSquareGridItem(
+                icon: Icons.account_circle_outlined,
+                iconBgColor: const Color(0xFF0284C7),
+                label: 'My Profile',
+                onTap: _showProfileDetailsModal,
+              ),
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+
+  Widget _buildSquareGridItem({
+    required IconData icon,
+    required Color iconBgColor,
+    required String label,
+    required VoidCallback onTap,
+  }) {
+    return Material(
+      color: Colors.transparent,
+      borderRadius: BorderRadius.circular(16),
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(16),
+        child: Container(
+          padding: const EdgeInsets.symmetric(vertical: 14, horizontal: 8),
+          decoration: BoxDecoration(
+            gradient: const LinearGradient(
+              colors: [Color(0xFFE6DAFA), Color(0xFFD3C0F2)],
+              begin: Alignment.topLeft,
+              end: Alignment.bottomRight,
+            ),
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(color: const Color(0xFFC0A5EE), width: 1.2),
+            boxShadow: [
+              BoxShadow(
+                color: Colors.black.withValues(alpha: 0.30),
+                blurRadius: 12,
+                offset: const Offset(0, 5),
+              ),
+              BoxShadow(
+                color: AttendanceFlowTheme.pinkGlow.withValues(alpha: 0.12),
+                blurRadius: 8,
+                offset: const Offset(0, 2),
+              ),
+            ],
+          ),
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Container(
+                width: 44,
+                height: 44,
+                decoration: BoxDecoration(
+                  color: iconBgColor,
+                  borderRadius: BorderRadius.circular(12),
+                  boxShadow: [
+                    BoxShadow(
+                      color: iconBgColor.withValues(alpha: 0.35),
+                      blurRadius: 8,
+                      offset: const Offset(0, 3),
+                    ),
+                  ],
+                ),
+                child: Icon(
+                  icon,
+                  color: Colors.white,
+                  size: 24,
+                ),
+              ),
+              const SizedBox(height: 8),
+              Text(
+                label,
+                style: const TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w800,
+                  color: Color(0xFF210A3A),
+                ),
+                textAlign: TextAlign.center,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildPunchAndLogoutSection() {
+    return Column(
+      children: [
+        if (_breakDuration > Duration.zero) ...[
+          Container(
+            width: double.infinity,
+            margin: const EdgeInsets.only(bottom: 14),
+            padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+            decoration: BoxDecoration(
+              color: const Color(0xFFFFE0B2),
+              borderRadius: BorderRadius.circular(16),
+              boxShadow: [
+                BoxShadow(
+                  color: Colors.orange.withValues(alpha: 0.15),
+                  blurRadius: 8,
+                  offset: const Offset(0, 3),
+                ),
+              ],
+            ),
+            child: Row(
+              children: [
+                Container(
+                  padding: const EdgeInsets.all(7),
+                  decoration: BoxDecoration(
+                    color: Colors.orange[800],
+                    shape: BoxShape.circle,
+                  ),
+                  child: const Icon(Icons.coffee, color: Colors.white, size: 18),
+                ),
+                const SizedBox(width: 14),
+                Text(
+                  'Total Break  ',
+                  style: TextStyle(
+                    color: Colors.orange[900],
+                    fontWeight: FontWeight.w600,
+                    fontSize: 13,
+                  ),
+                ),
+                const Spacer(),
+                Text(
+                  '${_formatTwoDigits(_breakDuration.inHours)}h : ${_formatTwoDigits(_breakDuration.inMinutes % 60)}m',
+                  style: TextStyle(
+                    color: Colors.orange[900],
+                    fontWeight: FontWeight.w900,
+                    fontSize: 20,
+                    letterSpacing: 1.5,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+        if (!_hasActiveSession) ...[
+          Container(
+            width: double.infinity,
+            margin: const EdgeInsets.only(bottom: 14),
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+            decoration: BoxDecoration(
+              color: const Color(0xFFE3F2FD),
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(color: const Color(0xFF90CAF9)),
+            ),
+            child: Row(
+              children: [
+                Container(
+                  padding: const EdgeInsets.all(6),
+                  decoration: const BoxDecoration(
+                    color: Color(0xFF1976D2),
+                    shape: BoxShape.circle,
+                  ),
+                  child: const Icon(
+                    Icons.my_location,
+                    color: Colors.white,
+                    size: 16,
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        _lastPunchOutType == 'auto'
+                            ? 'Auto Punch-In Ready (Auto Punched Out)'
+                            : 'Punched Out (Manual)',
+                        style: const TextStyle(
+                          color: Color(0xFF0D47A1),
+                          fontWeight: FontWeight.bold,
+                          fontSize: 13,
+                        ),
+                      ),
+                      Text(
+                        _lastPunchOutType == 'auto'
+                            ? 'Will auto punch-in when you enter branch'
+                            : 'Manual punch out active. Use camera to punch in.',
+                        style: const TextStyle(
+                          color: Color(0xFF1565C0),
+                          fontSize: 11,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                ElevatedButton(
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: const Color(0xFF1976D2),
+                    foregroundColor: Colors.white,
+                    elevation: 0,
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 6,
+                    ),
+                    minimumSize: Size.zero,
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                  ),
+                  onPressed:
+                      _isProcessingPunch ? null : () => _checkGeofence(),
+                  child: _isProcessingPunch
+                      ? const SizedBox(
+                          width: 14,
+                          height: 14,
+                          child: CircularProgressIndicator(
+                            color: Colors.white,
+                            strokeWidth: 2,
+                          ),
+                        )
+                      : const Text(
+                          'Check Now',
+                          style: TextStyle(
+                            fontSize: 11,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                ),
+              ],
+            ),
+          ),
+        ],
+        if (_hasActiveSession && !_activeSessionHasPhoto) ...[
+          GestureDetector(
+            onTap: _attachSelfieToActiveSession,
+            child: Container(
+              width: double.infinity,
+              margin: const EdgeInsets.only(bottom: 14),
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+              decoration: BoxDecoration(
+                color: const Color(0xFFFFEBEE),
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(color: Colors.redAccent, width: 1.5),
+              ),
+              child: Row(
+                children: [
+                  Container(
+                    padding: const EdgeInsets.all(7),
+                    decoration: const BoxDecoration(
+                      color: Colors.red,
+                      shape: BoxShape.circle,
+                    ),
+                    child: const Icon(
+                      Icons.warning_amber_rounded,
+                      color: Colors.white,
+                      size: 18,
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  const Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Selfie Required for Punch-In',
+                          style: TextStyle(
+                            color: Colors.red,
+                            fontWeight: FontWeight.bold,
+                            fontSize: 14,
+                          ),
+                        ),
+                        SizedBox(height: 2),
+                        Text(
+                          'Tap here to add selfie. Punch-out is blocked until added.',
+                          style: TextStyle(
+                            color: Colors.black87,
+                            fontSize: 12,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const Icon(Icons.camera_alt, color: Colors.red, size: 20),
+                ],
               ),
             ),
           ),
+        ],
+        if (!_hasActiveSession && _capturedPunchInPhoto != null) ...[
+          SizedBox(
+            width: double.infinity,
+            height: 52,
+            child: ElevatedButton.icon(
+              onPressed:
+                  _isProcessingPunch ? null : () => _submitPunchIn(isAuto: false),
+              style: ElevatedButton.styleFrom(
+                backgroundColor: const Color(0xFF00C853),
+                foregroundColor: Colors.white,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(14),
+                ),
+              ),
+              icon: _isProcessingPunch
+                  ? const SizedBox(
+                      width: 20,
+                      height: 20,
+                      child: CircularProgressIndicator(
+                        color: Colors.white,
+                        strokeWidth: 2,
+                      ),
+                    )
+                  : const Icon(Icons.login, size: 20),
+              label: Text(
+                _isProcessingPunch ? 'Punching in...' : 'Punch In',
+                style: const TextStyle(
+                  fontSize: 16,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(height: 14),
+        ],
+        if (_hasActiveSession) ...[
+          SizedBox(
+            width: double.infinity,
+            child: FilledButton.icon(
+              style: FilledButton.styleFrom(
+                backgroundColor: Colors.orange[800],
+                foregroundColor: Colors.white,
+                minimumSize: const Size.fromHeight(52),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(14),
+                ),
+              ),
+              onPressed:
+                  (_isLoggingOut || _isProcessingPunch) ? null : _punchOut,
+              icon: _isProcessingPunch
+                  ? const SizedBox(
+                      width: 18,
+                      height: 18,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        valueColor: AlwaysStoppedAnimation<Color>(Colors.white),
+                      ),
+                    )
+                  : const Icon(Icons.punch_clock, size: 20),
+              label: Text(
+                _isProcessingPunch ? 'Processing...' : 'Punch Out',
+                style: const TextStyle(
+                  fontSize: 16,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(height: 12),
+        ],
+        SizedBox(
+          width: double.infinity,
+          child: _hasActiveSession
+              ? OutlinedButton.icon(
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: const Color(0xFFD32F2F),
+                    side: const BorderSide(color: Color(0xFFEF5350), width: 1.5),
+                    backgroundColor: Colors.white,
+                    minimumSize: const Size.fromHeight(50),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(14),
+                    ),
+                  ),
+                  onPressed:
+                      (_isLoggingOut || _isProcessingPunch) ? null : _confirmLogout,
+                  icon: _isLoggingOut
+                      ? const SizedBox(
+                          width: 18,
+                          height: 18,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2,
+                            valueColor: AlwaysStoppedAnimation<Color>(
+                              Color(0xFFD32F2F),
+                            ),
+                          ),
+                        )
+                      : const Icon(Icons.logout_rounded, size: 20),
+                  label: Text(
+                    _isLoggingOut ? 'Logging out...' : 'Logout',
+                    style: const TextStyle(
+                      fontSize: 15,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                )
+              : FilledButton.icon(
+                  style: FilledButton.styleFrom(
+                    backgroundColor: const Color(0xFFD32F2F),
+                    foregroundColor: Colors.white,
+                    minimumSize: const Size.fromHeight(52),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(14),
+                    ),
+                  ),
+                  onPressed:
+                      (_isLoggingOut || _isProcessingPunch) ? null : _confirmLogout,
+                  icon: _isLoggingOut
+                      ? const SizedBox(
+                          width: 18,
+                          height: 18,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2,
+                            valueColor: AlwaysStoppedAnimation<Color>(
+                              Colors.white,
+                            ),
+                          ),
+                        )
+                      : const Icon(Icons.logout_rounded, size: 20),
+                  label: Text(
+                    _isLoggingOut ? 'Logging out...' : 'Logout',
+                    style: const TextStyle(
+                      fontSize: 16,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ),
+        ),
+      ],
+    );
+  }
+
+  void _showProfileDetailsModal() {
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (ctx) {
+        return Container(
+          padding: const EdgeInsets.fromLTRB(24, 12, 24, 32),
+          decoration: const BoxDecoration(
+            gradient: LinearGradient(
+              colors: [Color(0xFFE6DAFA), Color(0xFFD3C0F2)],
+              begin: Alignment.topCenter,
+              end: Alignment.bottomCenter,
+            ),
+            borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Container(
+                width: 40,
+                height: 4,
+                decoration: BoxDecoration(
+                  color: Colors.grey[300],
+                  borderRadius: BorderRadius.circular(2),
+                ),
+              ),
+              const SizedBox(height: 20),
+              CircleAvatar(
+                radius: 40,
+                backgroundColor: const Color(0xFF5B36AC).withValues(alpha: 0.1),
+                backgroundImage: _capturedPunchInPhoto != null
+                    ? FileImage(_capturedPunchInPhoto!) as ImageProvider
+                    : (_employeePhotoUrl != null &&
+                            _employeePhotoUrl!.isNotEmpty
+                        ? NetworkImage(_employeePhotoUrl!)
+                        : null),
+                child: _capturedPunchInPhoto == null &&
+                        (_employeePhotoUrl == null || _employeePhotoUrl!.isEmpty)
+                    ? const Icon(
+                        Icons.person,
+                        size: 40,
+                        color: Color(0xFF5B36AC),
+                      )
+                    : null,
+              ),
+              const SizedBox(height: 12),
+              Text(
+                _employeeName ?? 'Staff Member',
+                style: const TextStyle(
+                  fontSize: 20,
+                  fontWeight: FontWeight.bold,
+                  color: Color(0xFF1E293B),
+                ),
+              ),
+              const SizedBox(height: 4),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
+                decoration: BoxDecoration(
+                  color: const Color(0xFF5B36AC).withValues(alpha: 0.1),
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: Text(
+                  (_employeeRole ?? 'Staff').toUpperCase(),
+                  style: const TextStyle(
+                    color: Color(0xFF5B36AC),
+                    fontSize: 11,
+                    fontWeight: FontWeight.bold,
+                    letterSpacing: 0.5,
+                  ),
+                ),
+              ),
+              const SizedBox(height: 20),
+              _buildProfileInfoTile(
+                Icons.badge_outlined,
+                'Employee ID',
+                _employeeId ?? '-',
+              ),
+              _buildProfileInfoTile(
+                Icons.store_outlined,
+                'Branch',
+                _effectiveBranch() ?? '-',
+              ),
+              if (_managerCompanyNames.isNotEmpty)
+                _buildProfileInfoTile(
+                  Icons.business_outlined,
+                  'Companies',
+                  _managerCompanyNames.join(' • '),
+                ),
+              if (_kitchenName != null && _kitchenName!.isNotEmpty)
+                _buildProfileInfoTile(
+                  Icons.restaurant_outlined,
+                  'Kitchen',
+                  _kitchenName!,
+                ),
+              if (_chefCategoryNames.isNotEmpty)
+                _buildProfileInfoTile(
+                  Icons.category_outlined,
+                  'Assigned Categories',
+                  _chefCategoryNames.join(' • '),
+                ),
+              if (_employeePhone != null && _employeePhone!.isNotEmpty)
+                _buildProfileInfoTile(
+                  Icons.phone_outlined,
+                  'Phone',
+                  _employeePhone!,
+                ),
+              const SizedBox(height: 20),
+              SizedBox(
+                width: double.infinity,
+                child: FilledButton(
+                  style: FilledButton.styleFrom(
+                    backgroundColor: const Color(0xFF5B36AC),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    padding: const EdgeInsets.symmetric(vertical: 14),
+                  ),
+                  onPressed: () => Navigator.pop(ctx),
+                  child: const Text(
+                    'Close',
+                    style: TextStyle(fontWeight: FontWeight.bold),
+                  ),
+                ),
+              ),
+            ],
+          ),
         );
+      },
+    );
+  }
+
+  Widget _buildProfileInfoTile(IconData icon, String label, String value) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 8),
+      child: Row(
+        children: [
+          Container(
+            padding: const EdgeInsets.all(8),
+            decoration: BoxDecoration(
+              color: const Color(0xFFD0BEF2),
+              borderRadius: BorderRadius.circular(10),
+            ),
+            child: Icon(icon, size: 18, color: const Color(0xFF3E196B)),
+          ),
+          const SizedBox(width: 14),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  label,
+                  style: const TextStyle(
+                    fontSize: 11,
+                    color: Color(0xFF5B4378),
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                Text(
+                  value,
+                  style: const TextStyle(
+                    fontSize: 14,
+                    color: Color(0xFF210A3A),
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
   }
 
   void _showActivitiesBottomSheet(BuildContext context) {
@@ -3052,25 +3749,6 @@ class _EmployeePageState extends State<EmployeePage> {
     );
   }
 
-  Widget _buildTimeBox(String value, String label) {
-    return Column(
-      children: [
-        Text(
-          value,
-          style: const TextStyle(
-            color: Colors.white,
-            fontSize: 32,
-            fontWeight: FontWeight.bold,
-          ),
-        ),
-        Text(
-          label,
-          style: const TextStyle(color: Colors.white38, fontSize: 10),
-        ),
-      ],
-    );
-  }
-
   DateTime? _parseWorkTime(dynamic raw) {
     if (raw == null) return null;
     final str = raw.toString().trim();
@@ -3226,210 +3904,6 @@ class _EmployeePageState extends State<EmployeePage> {
     } finally {
       if (mounted) setState(() => _isStartingWork = false);
     }
-  }
-
-  Widget _buildWorkStatusSection() {
-    final hasPunchedIn = _hasActiveSession || _attendanceDocId != null;
-
-    if (!hasPunchedIn && _workStatus == 'not_started') {
-      return const SizedBox.shrink();
-    }
-
-    if (_workStatus == 'not_started') {
-      return Padding(
-        padding: const EdgeInsets.only(top: 14),
-        child: SizedBox(
-          width: double.infinity,
-          child: FilledButton.icon(
-            style: FilledButton.styleFrom(
-              backgroundColor: const Color(0xFF1565C0),
-              foregroundColor: Colors.white,
-              minimumSize: const Size.fromHeight(52),
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(14),
-              ),
-              elevation: 2,
-            ),
-            onPressed: _isStartingWork ? null : _handleStartWork,
-            icon: _isStartingWork
-                ? const SizedBox(
-                    width: 18,
-                    height: 18,
-                    child: CircularProgressIndicator(
-                      strokeWidth: 2,
-                      valueColor: AlwaysStoppedAnimation<Color>(Colors.white),
-                    ),
-                  )
-                : const Icon(Icons.rocket_launch_rounded, size: 20),
-            label: Text(
-              _isStartingWork ? 'Starting Work...' : 'Start My Work 🚀',
-              style: const TextStyle(
-                fontSize: 16,
-                fontWeight: FontWeight.w700,
-              ),
-            ),
-          ),
-        ),
-      );
-    }
-
-    if (_workStatus == 'in_progress') {
-      final startTimeStr = _workStartTime != null
-          ? DateFormat('hh:mm a').format(_workStartTime!.toLocal())
-          : 'Just now';
-      return Padding(
-        padding: const EdgeInsets.only(top: 14),
-        child: Container(
-          width: double.infinity,
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
-          decoration: BoxDecoration(
-            color: const Color(0xFFE3F2FD),
-            borderRadius: BorderRadius.circular(14),
-            border: Border.all(
-              color: const Color(0xFF1E88E5).withValues(alpha: 0.35),
-              width: 1.5,
-            ),
-          ),
-          child: Row(
-            children: [
-              Container(
-                padding: const EdgeInsets.all(10),
-                decoration: const BoxDecoration(
-                  color: Color(0xFF1E88E5),
-                  shape: BoxShape.circle,
-                ),
-                child: const Icon(
-                  Icons.play_arrow_rounded,
-                  color: Colors.white,
-                  size: 20,
-                ),
-              ),
-              const SizedBox(width: 14),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    const Text(
-                      'Work In Progress ⏱️',
-                      style: TextStyle(
-                        fontSize: 15,
-                        fontWeight: FontWeight.bold,
-                        color: Color(0xFF0D47A1),
-                      ),
-                    ),
-                    const SizedBox(height: 2),
-                    Text(
-                      'Started at $startTimeStr',
-                      style: TextStyle(
-                        fontSize: 13,
-                        color: Colors.grey[700],
-                        fontWeight: FontWeight.w500,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              ElevatedButton.icon(
-                onPressed: () {
-                  Navigator.push(
-                    context,
-                    MaterialPageRoute(
-                      builder: (context) => DailyTasksPage(attendanceId: _attendanceDocId),
-                    ),
-                  ).then((_) {
-                    _fetchAttendance();
-                    _fetchDailyTasks();
-                  });
-                },
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: const Color(0xFF1E88E5),
-                  foregroundColor: Colors.white,
-                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(10),
-                  ),
-                  elevation: 0,
-                ),
-                icon: const Icon(Icons.assignment, size: 16),
-                label: const Text(
-                  'Tasks',
-                  style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold),
-                ),
-              ),
-            ],
-          ),
-        ),
-      );
-    }
-
-    if (_workStatus == 'completed') {
-      final startStr = _workStartTime != null
-          ? DateFormat('hh:mm a').format(_workStartTime!.toLocal())
-          : null;
-      final completedStr = _workCompletedTime != null
-          ? DateFormat('hh:mm a').format(_workCompletedTime!.toLocal())
-          : null;
-      return Padding(
-        padding: const EdgeInsets.only(top: 14),
-        child: Container(
-          width: double.infinity,
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
-          decoration: BoxDecoration(
-            color: const Color(0xFFE8F5E9),
-            borderRadius: BorderRadius.circular(14),
-            border: Border.all(
-              color: const Color(0xFF4CAF50).withValues(alpha: 0.4),
-              width: 1.5,
-            ),
-          ),
-          child: Row(
-            children: [
-              Container(
-                padding: const EdgeInsets.all(10),
-                decoration: const BoxDecoration(
-                  color: Color(0xFF2E7D32),
-                  shape: BoxShape.circle,
-                ),
-                child: const Icon(
-                  Icons.check_circle_rounded,
-                  color: Colors.white,
-                  size: 20,
-                ),
-              ),
-              const SizedBox(width: 14),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    const Text(
-                      'Work Completed Today 🎉',
-                      style: TextStyle(
-                        fontSize: 15,
-                        fontWeight: FontWeight.bold,
-                        color: Color(0xFF1B5E20),
-                      ),
-                    ),
-                    const SizedBox(height: 2),
-                    Text(
-                      (startStr != null && completedStr != null)
-                          ? '$startStr - $completedStr'
-                          : 'All daily tasks completed!',
-                      style: TextStyle(
-                        fontSize: 13,
-                        color: Colors.grey[800],
-                        fontWeight: FontWeight.w500,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ],
-          ),
-        ),
-      );
-    }
-
-    return const SizedBox.shrink();
   }
 
   bool _isRoutineTask(Map<String, dynamic> task) {
@@ -3908,5 +4382,489 @@ class _EmployeePageState extends State<EmployeePage> {
         ],
       ),
     );
+  }
+
+  Widget _buildLockedAttendanceOnlyScaffold() {
+    final now = DateTime.now();
+    final dateTimeStr = DateFormat('EEE, dd MMM yyyy, hh:mm a').format(now);
+    final branchLabel = _effectiveBranch() ?? 'Branch Location';
+    final hasPhoto = _capturedPunchInPhoto != null;
+
+    return Scaffold(
+      body: Container(
+        width: double.infinity,
+        height: double.infinity,
+        decoration: AttendanceFlowTheme.pageGradient,
+        child: SafeArea(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.fromLTRB(20, 10, 20, 24),
+            child: Column(
+              children: [
+                Row(
+                  children: [
+                    IconButton(
+                      icon: const Icon(Icons.refresh_rounded, color: Colors.white70),
+                      tooltip: 'Refresh',
+                      onPressed: () async {
+                        await _fetchEmployeeProfile();
+                        await _fetchAttendance();
+                        await _checkGeofence();
+                      },
+                    ),
+                    const Expanded(
+                      child: Column(
+                        children: [
+                          BlackForestBrandTitle(),
+                          Text(
+                            'Billing & Work App',
+                            style: TextStyle(
+                              color: Colors.white70,
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w500,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    IconButton(
+                      icon: const Icon(Icons.settings_rounded, color: Colors.white70),
+                      tooltip: 'Settings',
+                      onPressed: _openEmployeeSettingsPage,
+                    ),
+                    IconButton(
+                      icon: _isLoggingOut
+                          ? const SizedBox(
+                              width: 18,
+                              height: 18,
+                              child: CircularProgressIndicator(
+                                color: Colors.white,
+                                strokeWidth: 2,
+                              ),
+                            )
+                          : const Icon(Icons.logout_rounded, color: Colors.white70),
+                      tooltip: 'Logout',
+                      onPressed: (_isLoggingOut || _isProcessingPunch)
+                          ? null
+                          : _confirmLogout,
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                  decoration: BoxDecoration(
+                    color: Colors.white.withValues(alpha: 0.08),
+                    borderRadius: BorderRadius.circular(18),
+                    border: Border.all(
+                      color: AttendanceFlowTheme.pinkGlow.withValues(alpha: 0.55),
+                      width: 1.2,
+                    ),
+                  ),
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      Container(
+                        padding: const EdgeInsets.all(8),
+                        decoration: BoxDecoration(
+                          color: Colors.white.withValues(alpha: 0.12),
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                        child: const Icon(
+                          Icons.event_available_rounded,
+                          color: Colors.white,
+                          size: 24,
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                      const Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'Attendance',
+                            style: TextStyle(
+                              color: Colors.white,
+                              fontSize: 18,
+                              fontWeight: FontWeight.w800,
+                            ),
+                          ),
+                          Text(
+                            'Punch In to Start Your Work',
+                            style: TextStyle(
+                              color: Colors.white70,
+                              fontSize: 12,
+                              fontWeight: FontWeight.w500,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 16),
+                GestureDetector(
+                  onTap: _isProcessingPunch ? null : _capturePhoto,
+                  child: Container(
+                    width: 215,
+                    height: 215,
+                    decoration: BoxDecoration(
+                      color: AttendanceFlowTheme.cardDark,
+                      borderRadius: BorderRadius.circular(20),
+                      border: Border.all(
+                        color: hasPhoto
+                            ? AttendanceFlowTheme.emerald
+                            : AttendanceFlowTheme.pinkGlow.withValues(alpha: 0.65),
+                        width: 2,
+                      ),
+                      boxShadow: [
+                        BoxShadow(
+                          color: (hasPhoto
+                                  ? AttendanceFlowTheme.emerald
+                                  : AttendanceFlowTheme.magenta)
+                              .withValues(alpha: 0.3),
+                          blurRadius: 18,
+                        ),
+                      ],
+                    ),
+                    child: ClipRRect(
+                      borderRadius: BorderRadius.circular(18),
+                      child: Stack(
+                        fit: StackFit.expand,
+                        children: [
+                          if (hasPhoto)
+                            Image.file(_capturedPunchInPhoto!, fit: BoxFit.cover)
+                          else if (_employeePhotoUrl != null &&
+                              _employeePhotoUrl!.isNotEmpty)
+                            ColorFiltered(
+                              colorFilter: ColorFilter.mode(
+                                Colors.black.withValues(alpha: 0.35),
+                                BlendMode.darken,
+                              ),
+                              child: Image.network(
+                                _employeePhotoUrl!,
+                                fit: BoxFit.cover,
+                                errorBuilder: (_, __, ___) => _lockedPhotoPlaceholder(),
+                              ),
+                            )
+                          else
+                            _lockedPhotoPlaceholder(),
+                          Positioned.fill(
+                            child: CustomPaint(
+                              painter: _ReticleCornerPainter(
+                                color: hasPhoto
+                                    ? AttendanceFlowTheme.emerald
+                                    : const Color(0xFF4ADE80),
+                              ),
+                            ),
+                          ),
+                          if (!hasPhoto)
+                            Align(
+                              alignment: Alignment.bottomCenter,
+                              child: Container(
+                                width: double.infinity,
+                                padding: const EdgeInsets.symmetric(vertical: 8),
+                                color: Colors.black.withValues(alpha: 0.55),
+                                child: const Text(
+                                  'Tap to capture face selfie',
+                                  textAlign: TextAlign.center,
+                                  style: TextStyle(
+                                    color: Colors.white,
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 12),
+                GestureDetector(
+                  onTap: _isProcessingPunch ? null : _capturePhoto,
+                  child: Column(
+                    children: [
+                      Container(
+                        width: 56,
+                        height: 56,
+                        decoration: BoxDecoration(
+                          color: Colors.white,
+                          shape: BoxShape.circle,
+                          border: Border.all(
+                            color: AttendanceFlowTheme.pinkGlow,
+                            width: 2.5,
+                          ),
+                          boxShadow: [
+                            BoxShadow(
+                              color: AttendanceFlowTheme.magenta.withValues(alpha: 0.45),
+                              blurRadius: 14,
+                            ),
+                          ],
+                        ),
+                        child: const Icon(
+                          Icons.camera_alt_rounded,
+                          color: AttendanceFlowTheme.bgMid,
+                          size: 26,
+                        ),
+                      ),
+                      const SizedBox(height: 6),
+                      Text(
+                        hasPhoto ? 'Retake Selfie' : 'Take Selfie',
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 13.5,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 14),
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                  decoration: BoxDecoration(
+                    color: Colors.white.withValues(alpha: 0.08),
+                    borderRadius: BorderRadius.circular(18),
+                    border: Border.all(
+                      color: AttendanceFlowTheme.pinkGlow.withValues(alpha: 0.45),
+                      width: 1.1,
+                    ),
+                  ),
+                  child: Column(
+                    children: [
+                      Row(
+                        children: [
+                          const Icon(
+                            Icons.location_on_rounded,
+                            color: Colors.white,
+                            size: 20,
+                          ),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                const Text(
+                                  'Location',
+                                  style: TextStyle(
+                                    color: Colors.white60,
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                                Text(
+                                  branchLabel,
+                                  style: const TextStyle(
+                                    color: Colors.white,
+                                    fontSize: 13.5,
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ],
+                            ),
+                          ),
+                          const Icon(
+                            Icons.check_circle_rounded,
+                            color: AttendanceFlowTheme.emerald,
+                            size: 20,
+                          ),
+                        ],
+                      ),
+                      const Divider(height: 16, color: Colors.white24),
+                      Row(
+                        children: [
+                          const Icon(
+                            Icons.access_time_filled_rounded,
+                            color: Colors.white,
+                            size: 20,
+                          ),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                const Text(
+                                  'Date & Time',
+                                  style: TextStyle(
+                                    color: Colors.white60,
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                                Text(
+                                  dateTimeStr,
+                                  style: const TextStyle(
+                                    color: Colors.white,
+                                    fontSize: 13.5,
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 16),
+                GlowingPrimaryButton(
+                  label: _isProcessingPunch ? 'PUNCHING IN...' : 'PUNCH IN',
+                  icon: Icons.fingerprint_rounded,
+                  isLoading: _isProcessingPunch,
+                  enabled: hasPhoto,
+                  onPressed: hasPhoto ? () => _submitPunchIn(isAuto: false) : null,
+                ),
+                if (!hasPhoto) ...[
+                  const SizedBox(height: 8),
+                  const Text(
+                    'Take a selfie above to enable Punch In',
+                    style: TextStyle(
+                      color: Colors.white60,
+                      fontSize: 12,
+                      fontWeight: FontWeight.w500,
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _lockedPhotoPlaceholder() {
+    return Container(
+      color: AttendanceFlowTheme.cardDark,
+      child: const Center(
+        child: Icon(
+          Icons.face_retouching_natural_rounded,
+          color: Colors.white54,
+          size: 72,
+        ),
+      ),
+    );
+  }
+}
+
+class _ReticleCornerPainter extends CustomPainter {
+  final Color color;
+
+  _ReticleCornerPainter({required this.color});
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final paint = Paint()
+      ..color = color
+      ..strokeWidth = 3.2
+      ..style = PaintingStyle.stroke
+      ..strokeCap = StrokeCap.round;
+
+    const pad = 16.0;
+    const len = 22.0;
+
+    canvas.drawPath(
+      Path()
+        ..moveTo(pad, pad + len)
+        ..lineTo(pad, pad)
+        ..lineTo(pad + len, pad),
+      paint,
+    );
+    canvas.drawPath(
+      Path()
+        ..moveTo(size.width - pad - len, pad)
+        ..lineTo(size.width - pad, pad)
+        ..lineTo(size.width - pad, pad + len),
+      paint,
+    );
+    canvas.drawPath(
+      Path()
+        ..moveTo(pad, size.height - pad - len)
+        ..lineTo(pad, size.height - pad)
+        ..lineTo(pad + len, size.height - pad),
+      paint,
+    );
+    canvas.drawPath(
+      Path()
+        ..moveTo(size.width - pad - len, size.height - pad)
+        ..lineTo(size.width - pad, size.height - pad)
+        ..lineTo(size.width - pad, size.height - pad - len),
+      paint,
+    );
+  }
+
+  @override
+  bool shouldRepaint(covariant _ReticleCornerPainter oldDelegate) {
+    return oldDelegate.color != color;
+  }
+}
+
+class _PerformanceSpeedometerGauge extends CustomPainter {
+  final double progress;
+
+  _PerformanceSpeedometerGauge({required this.progress});
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final center = Offset(size.width / 2, size.height * 0.58);
+    final radius = size.width * 0.36;
+    const strokeWidth = 12.0;
+
+    const startAngle = 140 * math.pi / 180;
+    const totalSweep = 260 * math.pi / 180;
+
+    final trackPaint = Paint()
+      ..color = const Color(0xFFF1F5F9)
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = strokeWidth
+      ..strokeCap = StrokeCap.round;
+
+    final arcRect = Rect.fromCircle(center: center, radius: radius);
+
+    canvas.drawArc(
+      arcRect,
+      startAngle,
+      totalSweep,
+      false,
+      trackPaint,
+    );
+
+    final clampedProgress = progress.clamp(0.0, 1.0);
+    if (clampedProgress > 0) {
+      final activeSweep = totalSweep * clampedProgress;
+
+      const gradient = SweepGradient(
+        startAngle: startAngle,
+        endAngle: startAngle + totalSweep,
+        colors: [
+          Color(0xFFF59E0B),
+          Color(0xFF10B981),
+        ],
+      );
+
+      final activePaint = Paint()
+        ..shader = gradient.createShader(arcRect)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = strokeWidth
+        ..strokeCap = StrokeCap.round;
+
+      canvas.drawArc(
+        arcRect,
+        startAngle,
+        activeSweep,
+        false,
+        activePaint,
+      );
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _PerformanceSpeedometerGauge oldDelegate) {
+    return oldDelegate.progress != progress;
   }
 }

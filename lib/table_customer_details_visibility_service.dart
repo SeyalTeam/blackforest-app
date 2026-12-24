@@ -77,7 +77,7 @@ class TableCustomerDetailsVisibilityConfig {
 class TableCustomerDetailsVisibilityService {
   TableCustomerDetailsVisibilityService._();
 
-  static const String _apiHost = 'app.theblackforestcakes.com';
+  static const String _apiHost = 'bfc.theblackforestcakes.com';
   static final Map<String, TableCustomerDetailsVisibilityConfig>
   _cacheByBranch = {};
   static final Map<String, Future<TableCustomerDetailsVisibilityConfig>>

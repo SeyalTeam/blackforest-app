@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:network_info_plus/network_info_plus.dart';
+import 'package:blackforest_app/app_grid_settings.dart';
 import 'package:blackforest_app/common_scaffold.dart';
 import 'package:provider/provider.dart';
 import 'package:blackforest_app/return_provider.dart';
@@ -58,6 +59,7 @@ class _ReturnOrderPageState extends State<ReturnOrderPage> {
   @override
   void initState() {
     super.initState();
+    AppGridSettings.init();
     _fetchProducts().then((_) {
       // Load pending AFTER products fetched (for alt text)
       final provider = Provider.of<ReturnProvider>(context, listen: false);
@@ -1101,17 +1103,17 @@ class _ReturnOrderPageState extends State<ReturnOrderPage> {
   // ========================== PRODUCT GRID ===========================
   Widget _buildProductGrid(BuildContext context) {
     final list = _filteredProducts;
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        final width = constraints.maxWidth;
-        final crossAxisCount = (width > 600) ? 5 : 3;
+    return ValueListenableBuilder<int>(
+      valueListenable: AppGridSettings.returnOrderColumnCount,
+      builder: (context, colCount, _) {
+        final crossAxisCount = (colCount == 3) ? 3 : 2;
         return GridView.builder(
           padding: const EdgeInsets.all(10),
           gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
             crossAxisCount: crossAxisCount,
             crossAxisSpacing: 10,
             mainAxisSpacing: 10,
-            childAspectRatio: 0.75,
+            childAspectRatio: crossAxisCount == 3 ? 0.75 : 0.85,
           ),
           itemCount: list.length,
           itemBuilder: (context, index) {

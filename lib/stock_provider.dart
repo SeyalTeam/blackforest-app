@@ -73,6 +73,8 @@ class StockProvider extends ChangeNotifier {
   // ========== REPORT DATA ==========
   List<dynamic> _stockReports = [];
   List<dynamic> get stockReports => _stockReports;
+  String? _reportError;
+  String? get reportError => _reportError;
 
   bool _isLoading = true;
   bool get isLoading => _isLoading;
@@ -197,7 +199,10 @@ class StockProvider extends ChangeNotifier {
 
       final res = await http.get(
         Uri.parse("${ApiConfig.baseUrl}/users/me?depth=2"),
-        headers: ApiConfig.getHeaders(token),
+        headers: {
+          ...ApiConfig.getHeaders(token),
+          http.skipUnauthorizedLogoutHeaderName: 'true',
+        },
       );
 
       if (res.statusCode != 200) return;
@@ -240,7 +245,10 @@ class StockProvider extends ChangeNotifier {
         try {
           final bRes = await http.get(
             Uri.parse("${ApiConfig.baseUrl}/branches/$localBranchId?depth=1"),
-            headers: ApiConfig.getHeaders(token),
+            headers: {
+              ...ApiConfig.getHeaders(token),
+              http.skipUnauthorizedLogoutHeaderName: 'true',
+            },
           );
           if (bRes.statusCode == 200) {
             final bData = jsonDecode(bRes.body);
@@ -799,7 +807,31 @@ class StockProvider extends ChangeNotifier {
             }
           }
         } catch (_) {}
-        debugPrint("Stock order submission error ${res.statusCode}: ${res.body}");
+        if (res.statusCode == 403) {
+          try {
+            final meRes = await http.get(
+              Uri.parse("${ApiConfig.baseUrl}/users/me?depth=0"),
+              headers: {
+                ...ApiConfig.getHeaders(token),
+                http.skipUnauthorizedLogoutHeaderName: 'true',
+              },
+            );
+            final meData = jsonDecode(meRes.body);
+            final serverUser = meData is Map ? meData['user'] : null;
+            debugPrint(
+              "Stock order 403 /users/me check (${meRes.statusCode}): user=${serverUser is Map ? {'id': serverUser['id'], 'role': serverUser['role'], 'additionalRoles': serverUser['additionalRoles']} : serverUser}",
+            );
+            if (serverUser == null) {
+              await AuthSessionManager.instance.handleUnauthorized();
+              return null;
+            }
+          } catch (e) {
+            debugPrint("Stock order 403 /users/me check failed: $e");
+          }
+        }
+        debugPrint(
+          "Stock order submission error ${res.statusCode} (role=${prefs.getString('role')}, additionalRoles=${prefs.getStringList('additionalRoles')}): ${res.body}",
+        );
         ScaffoldMessenger.of(
           context,
         ).showSnackBar(SnackBar(content: Text(errMsg), backgroundColor: Colors.redAccent));
@@ -858,12 +890,19 @@ class StockProvider extends ChangeNotifier {
   // ========== REPORT LOGIC ==========
   Future<void> fetchStockReports({DateTime? date}) async {
     _isLoading = true;
+    _reportError = null;
     notifyListeners();
 
     try {
       final prefs = await SharedPreferences.getInstance();
       final token = prefs.getString("token");
-      if (token == null) return;
+      if (token == null || token.isEmpty) {
+        _reportError = 'No token found. Please login again.';
+        _stockReports = [];
+        _isLoading = false;
+        notifyListeners();
+        return;
+      }
 
       if (_userRole == null) await _loadUserData(token);
 
@@ -891,15 +930,61 @@ class StockProvider extends ChangeNotifier {
 
       final res = await http.get(
         Uri.parse("${ApiConfig.baseUrl}/stock-orders?$query&limit=100&depth=2"),
-        headers: ApiConfig.getHeaders(token),
+        headers: {
+          ...ApiConfig.getHeaders(token),
+          http.skipUnauthorizedLogoutHeaderName: 'true',
+        },
       );
 
       if (res.statusCode == 200) {
         _stockReports = jsonDecode(res.body)["docs"] ?? [];
+      } else {
+        _reportError = 'Failed to load stock orders (${res.statusCode})';
       }
-    } catch (_) {}
+    } catch (e) {
+      _reportError = 'Unable to load stock orders. Please try again.';
+    }
 
     _isLoading = false;
     notifyListeners();
+  }
+
+  Future<bool> updateStockOrderReceipt(
+    String orderId,
+    List<Map<String, dynamic>> items,
+  ) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final token = prefs.getString("token");
+      if (token == null || token.isEmpty) return false;
+
+      final res = await http.patch(
+        Uri.parse("${ApiConfig.baseUrl}/stock-orders/$orderId"),
+        headers: {
+          ...ApiConfig.getHeaders(token),
+          http.skipUnauthorizedLogoutHeaderName: 'true',
+        },
+        body: jsonEncode({"items": items}),
+      );
+
+      if (res.statusCode == 200 || res.statusCode == 202) {
+        return true;
+      }
+    } catch (e) {
+      debugPrint("Error updating receipt: $e");
+    }
+    return false;
+  }
+
+  void updateOrderLocally(String orderId, List<dynamic> updatedItems) {
+    final index = _stockReports.indexWhere(
+      (o) => (o["id"] ?? o["_id"])?.toString() == orderId,
+    );
+    if (index != -1) {
+      final newOrder = Map<String, dynamic>.from(_stockReports[index]);
+      newOrder["items"] = updatedItems;
+      _stockReports[index] = newOrder;
+      notifyListeners();
+    }
   }
 }

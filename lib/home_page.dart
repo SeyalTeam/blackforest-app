@@ -8,6 +8,7 @@ import 'package:blackforest_app/instock_categories_page.dart';
 import 'package:blackforest_app/return_categories_page.dart';
 import 'package:blackforest_app/dealer_billing.dart';
 import 'package:blackforest_app/stock_order_page.dart';
+import 'package:blackforest_app/stock_receive_page.dart';
 import 'package:blackforest_app/qr_update_page.dart';
 
 
@@ -23,6 +24,7 @@ import 'package:blackforest_app/waiter_call_history_page.dart';
 import 'package:blackforest_app/widgets/product_rating_badge.dart';
 import 'package:blackforest_app/widgets/rolling_qty_text.dart';
 import 'package:flutter/material.dart';
+import 'package:blackforest_app/safe_secure_storage.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'dart:io';
@@ -215,7 +217,13 @@ class _HomeSearchOverlayState extends State<_HomeSearchOverlay> {
 
     try {
       final prefs = await SharedPreferences.getInstance();
-      final token = prefs.getString('token')?.trim();
+      var token = prefs.getString('token')?.trim();
+      if (token == null || token.isEmpty) {
+        token = (await const SafeSecureStorage().read(key: 'token'))?.trim();
+        if (token != null && token.isNotEmpty) {
+          await prefs.setString('token', token);
+        }
+      }
       if (token == null || token.isEmpty) {
         if (!mounted) return;
         setState(() {
@@ -277,7 +285,7 @@ class _HomeSearchOverlayState extends State<_HomeSearchOverlay> {
     }
 
     final response = await http.get(
-      Uri.parse('https://app.theblackforestcakes.com/api/categories?$filterQuery'),
+      Uri.parse('https://bfc.theblackforestcakes.com/api/categories?$filterQuery'),
       headers: {
         'Authorization': 'Bearer $token',
         'Content-Type': 'application/json',
@@ -325,7 +333,7 @@ class _HomeSearchOverlayState extends State<_HomeSearchOverlay> {
   }) async {
     final response = await http.get(
       Uri.parse(
-        'https://app.theblackforestcakes.com/api/products?where[name][like]=$query&limit=12&depth=2&sort=name',
+        'https://bfc.theblackforestcakes.com/api/products?where[name][like]=$query&limit=12&depth=2&sort=name',
       ),
       headers: {
         'Authorization': 'Bearer $token',
@@ -515,7 +523,7 @@ class _HomeSearchOverlayState extends State<_HomeSearchOverlay> {
       return resolveApiAssetUrl(value);
     }
     if (value.startsWith('//')) return resolveApiAssetUrl('https:$value');
-    if (value.startsWith('app.theblackforestcakes.com')) {
+    if (value.startsWith('bfc.theblackforestcakes.com')) {
       return resolveApiAssetUrl('https://$value');
     }
     if (value.startsWith('/')) return resolveApiAssetUrl(value);
@@ -1119,7 +1127,7 @@ class _HomePageState extends State<HomePage> {
   }) async {
     try {
       final response = await http.get(
-        Uri.parse('https://app.theblackforestcakes.com/api/branches/$branchId'),
+        Uri.parse('https://bfc.theblackforestcakes.com/api/branches/$branchId'),
         headers: {'Authorization': 'Bearer $token'},
       );
       if (response.statusCode != 200) return null;
@@ -1725,7 +1733,13 @@ class _HomePageState extends State<HomePage> {
   Future<void> _loadHomeBillingCategoriesInternal() async {
     try {
       final prefs = await SharedPreferences.getInstance();
-      final token = prefs.getString('token')?.trim();
+      var token = prefs.getString('token')?.trim();
+      if (token == null || token.isEmpty) {
+        token = (await const SafeSecureStorage().read(key: 'token'))?.trim();
+        if (token != null && token.isNotEmpty) {
+          await prefs.setString('token', token);
+        }
+      }
       final branchId = prefs.getString('branchId')?.trim() ?? '';
 
       final cacheKey = _billingCategoriesCacheKey(branchId);
@@ -1800,7 +1814,7 @@ class _HomePageState extends State<HomePage> {
     try {
       final response = await http.get(
         Uri.parse(
-          'https://app.theblackforestcakes.com/api/globals/widget-settings?depth=1',
+          'https://bfc.theblackforestcakes.com/api/globals/widget-settings?depth=1',
         ),
         headers: {
           'Authorization': 'Bearer $token',
@@ -1824,7 +1838,13 @@ class _HomePageState extends State<HomePage> {
   Future<void> _loadRecommendedProducts() async {
     try {
       final prefs = await SharedPreferences.getInstance();
-      final token = prefs.getString('token')?.trim();
+      var token = prefs.getString('token')?.trim();
+      if (token == null || token.isEmpty) {
+        token = (await const SafeSecureStorage().read(key: 'token'))?.trim();
+        if (token != null && token.isNotEmpty) {
+          await prefs.setString('token', token);
+        }
+      }
       _branchId = prefs.getString('branchId')?.trim();
 
       if (token == null ||
@@ -1921,7 +1941,7 @@ class _HomePageState extends State<HomePage> {
   }) async {
     final rulesResponse = await http.get(
       Uri.parse(
-        'https://app.theblackforestcakes.com/api/globals/widget-settings?depth=1',
+        'https://bfc.theblackforestcakes.com/api/globals/widget-settings?depth=1',
       ),
       headers: {
         'Authorization': 'Bearer $token',
@@ -1970,7 +1990,7 @@ class _HomePageState extends State<HomePage> {
     final idsParam = favoriteProductIds.join(',');
     final optionsResponse = await http.get(
       Uri.parse(
-        'https://app.theblackforestcakes.com/api/widgets/product-options?ids=$idsParam',
+        'https://bfc.theblackforestcakes.com/api/widgets/product-options?ids=$idsParam',
       ),
       headers: {
         'Authorization': 'Bearer $token',
@@ -2177,7 +2197,7 @@ class _HomePageState extends State<HomePage> {
       final idsParam = Uri.encodeQueryComponent(ids.join(','));
       final response = await http.get(
         Uri.parse(
-          'https://app.theblackforestcakes.com/api/categories?where[id][in]=$idsParam&depth=1&limit=${ids.length}',
+          'https://bfc.theblackforestcakes.com/api/categories?where[id][in]=$idsParam&depth=1&limit=${ids.length}',
         ),
         headers: {
           'Authorization': 'Bearer $token',
@@ -2296,7 +2316,7 @@ class _HomePageState extends State<HomePage> {
       final idsParam = Uri.encodeQueryComponent(productIds.join(','));
       final response = await http.get(
         Uri.parse(
-          'https://app.theblackforestcakes.com/api/products?where[id][in]=$idsParam&depth=2&limit=100',
+          'https://bfc.theblackforestcakes.com/api/products?where[id][in]=$idsParam&depth=2&limit=100',
         ),
         headers: {
           'Authorization': 'Bearer $token',
@@ -2624,11 +2644,11 @@ class _HomePageState extends State<HomePage> {
     if (value.startsWith('//')) {
       return 'https:$value';
     }
-    if (value.startsWith('app.theblackforestcakes.com')) {
+    if (value.startsWith('bfc.theblackforestcakes.com')) {
       return 'https://$value';
     }
     if (value.startsWith('/')) {
-      return 'https://app.theblackforestcakes.com$value';
+      return 'https://bfc.theblackforestcakes.com$value';
     }
     final lower = value.toLowerCase();
     final maybeFilePath =
@@ -2644,7 +2664,7 @@ class _HomePageState extends State<HomePage> {
         value.startsWith('files/') ||
         value.startsWith('api/') ||
         maybeFilePath) {
-      return 'https://app.theblackforestcakes.com/$value';
+      return 'https://bfc.theblackforestcakes.com/$value';
     }
     return null;
   }
@@ -3085,6 +3105,8 @@ class _HomePageState extends State<HomePage> {
                       _buildTopSection(context),
                       const SizedBox(height: 20),
                       _buildStockOrderSection(),
+                      const SizedBox(height: 20),
+                      _buildStockReceiveSection(),
                       const SizedBox(height: 20),
                       _buildDealerBillingSection(),
                       const SizedBox(height: 20),
@@ -3615,6 +3637,84 @@ class _HomePageState extends State<HomePage> {
                     SizedBox(height: 4),
                     Text(
                       'Request stock & kitchen inventory for branch',
+                      style: TextStyle(fontSize: 13, color: Colors.white70),
+                    ),
+                  ],
+                ),
+              ),
+              const Icon(
+                Icons.arrow_forward_ios,
+                color: Colors.white70,
+                size: 18,
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildStockReceiveSection() {
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 16),
+      child: GestureDetector(
+        onTap: () {
+          Navigator.push(
+            context,
+            MaterialPageRoute(
+              builder: (_) => const StockReceivePage(),
+            ),
+          );
+        },
+        child: Container(
+          width: double.infinity,
+          padding: const EdgeInsets.all(20),
+          decoration: BoxDecoration(
+            gradient: const LinearGradient(
+              colors: [Color(0xFF15803D), Color(0xFF16A34A)],
+              begin: Alignment.topLeft,
+              end: Alignment.bottomRight,
+            ),
+            borderRadius: BorderRadius.circular(20),
+            boxShadow: [
+              BoxShadow(
+                color: const Color(0xFF15803D).withValues(alpha: 0.25),
+                blurRadius: 12,
+                offset: const Offset(0, 6),
+              ),
+            ],
+          ),
+          child: Row(
+            children: [
+              Container(
+                width: 52,
+                height: 52,
+                decoration: BoxDecoration(
+                  color: Colors.white.withValues(alpha: 0.2),
+                  borderRadius: BorderRadius.circular(14),
+                ),
+                child: const Icon(
+                  Icons.fact_check_rounded,
+                  color: Colors.white,
+                  size: 28,
+                ),
+              ),
+              const SizedBox(width: 16),
+              const Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Stock Received',
+                      style: TextStyle(
+                        fontSize: 17,
+                        fontWeight: FontWeight.w800,
+                        color: Colors.white,
+                      ),
+                    ),
+                    SizedBox(height: 4),
+                    Text(
+                      'View & confirm received branch stock',
                       style: TextStyle(fontSize: 13, color: Colors.white70),
                     ),
                   ],

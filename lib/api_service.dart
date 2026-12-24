@@ -6,8 +6,8 @@ import 'package:blackforest_app/app_http.dart' as http;
 import 'package:http_parser/http_parser.dart' as http_parser;
 import 'package:intl/intl.dart';
 import 'package:flutter/foundation.dart';
-import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:blackforest_app/safe_secure_storage.dart';
 
 class ApiService {
   // Singleton Pattern
@@ -16,9 +16,9 @@ class ApiService {
   ApiService._internal();
   static ApiService get instance => _instance;
 
-  static const String _baseUrl = 'https://app.theblackforestcakes.com/api';
+  static const String _baseUrl = 'https://bfc.theblackforestcakes.com/api';
   static String get baseUrl => _baseUrl;
-  static const storage = FlutterSecureStorage();
+  static const storage = SafeSecureStorage();
 
   // Cache Storage
   List<dynamic>? _cachedDepartments;
@@ -38,7 +38,9 @@ class ApiService {
     final s = await storage.read(key: 'token');
     if (s != null && s.isNotEmpty) return s;
     final prefs = await SharedPreferences.getInstance();
-    return prefs.getString('token');
+    final t = prefs.getString('token') ?? prefs.getString('auth_token');
+    if (t != null && t.trim().isNotEmpty) return t.trim();
+    return null;
   }
 
   Future<List<dynamic>> fetchDepartments({bool forceRefresh = false}) async {
@@ -2012,8 +2014,16 @@ Future<List<dynamic>> fetchEmployees() async {
 
     // Direct collection fallback (Guaranteed to return tasks even before server endpoint redeploy!)
     try {
-      final userRole = ((await storage.read(key: 'userRole')) ?? '').toLowerCase().trim();
-      final userId = await storage.read(key: 'userId');
+      final prefs = await SharedPreferences.getInstance();
+      final userRole = ((await storage.read(key: 'userRole')) ??
+              prefs.getString('userRole') ??
+              prefs.getString('role') ??
+              '')
+          .toLowerCase()
+          .trim();
+      final userId = (await storage.read(key: 'userId')) ??
+          prefs.getString('userId') ??
+          prefs.getString('user_id');
 
       // Attempt to resolve employee info from profile
       String? empId;
@@ -2349,7 +2359,10 @@ Future<List<dynamic>> fetchEmployees() async {
 
     // Direct collection fallback:
     try {
-      final userId = await storage.read(key: 'userId');
+      final prefs = await SharedPreferences.getInstance();
+      final userId = (await storage.read(key: 'userId')) ??
+          prefs.getString('userId') ??
+          prefs.getString('user_id');
       String? empId;
       try {
         final profile = await fetchUserProfile();
@@ -2519,7 +2532,11 @@ Future<List<dynamic>> fetchEmployees() async {
     return null;
   }
 
-  Future<Map<String, dynamic>> startWork({String? attendanceId, String? dateString}) async {
+  Future<Map<String, dynamic>> startWork({
+    String? attendanceId,
+    String? dateString,
+    String? dutyStartPhoto,
+  }) async {
     final token = await _getToken();
     final today = dateString ?? DateFormat('yyyy-MM-dd').format(DateTime.now());
     final nowIso = DateTime.now().toUtc().toIso8601String();
@@ -2532,6 +2549,13 @@ Future<List<dynamic>> fetchEmployees() async {
     // Direct collection patch strategy (100% reliable with standard Payload collection API)
     if (targetAttId != null && targetAttId.isNotEmpty) {
       try {
+        final patchPayload = <String, dynamic>{
+          'workStatus': 'in_progress',
+          'workStartTime': nowIso,
+        };
+        if (dutyStartPhoto != null && dutyStartPhoto.isNotEmpty) {
+          patchPayload['dutyStartPhoto'] = dutyStartPhoto;
+        }
         final res = await http.patch(
           Uri.parse('$_baseUrl/attendance/$targetAttId'),
           headers: {
@@ -2541,10 +2565,7 @@ Future<List<dynamic>> fetchEmployees() async {
             'x-app-key': 'bf_pos_9f8d7e6c5b4a3210',
             if (token != null) 'Authorization': 'Bearer $token',
           },
-          body: jsonEncode({
-            'workStatus': 'in_progress',
-            'workStartTime': nowIso,
-          }),
+          body: jsonEncode(patchPayload),
         );
         if (res.statusCode == 200) {
           final data = jsonDecode(res.body);
@@ -2572,6 +2593,12 @@ Future<List<dynamic>> fetchEmployees() async {
 
     for (final url in endpoints) {
       try {
+        final bodyMap = <String, dynamic>{
+          'dateString': today,
+        };
+        if (dutyStartPhoto != null && dutyStartPhoto.isNotEmpty) {
+          bodyMap['dutyStartPhoto'] = dutyStartPhoto;
+        }
         final res = await http.post(
           Uri.parse(url),
           headers: {
@@ -2581,9 +2608,7 @@ Future<List<dynamic>> fetchEmployees() async {
             'x-app-key': 'bf_pos_9f8d7e6c5b4a3210',
             if (token != null) 'Authorization': 'Bearer $token',
           },
-          body: jsonEncode({
-            'dateString': today,
-          }),
+          body: jsonEncode(bodyMap),
         );
         if (res.statusCode == 200) {
           return jsonDecode(res.body) as Map<String, dynamic>;
@@ -2604,7 +2629,11 @@ Future<List<dynamic>> fetchEmployees() async {
     return {'success': false, 'message': lastErrorMessage ?? 'Please punch in attendance before starting work.'};
   }
 
-  Future<Map<String, dynamic>> completeWork({String? attendanceId, String? dateString}) async {
+  Future<Map<String, dynamic>> completeWork({
+    String? attendanceId,
+    String? dateString,
+    String? dutyCompletePhoto,
+  }) async {
     final token = await _getToken();
     final today = dateString ?? DateFormat('yyyy-MM-dd').format(DateTime.now());
     final nowIso = DateTime.now().toUtc().toIso8601String();
@@ -2617,6 +2646,13 @@ Future<List<dynamic>> fetchEmployees() async {
     // Direct collection patch strategy (100% reliable with standard Payload collection API)
     if (targetAttId != null && targetAttId.isNotEmpty) {
       try {
+        final patchPayload = <String, dynamic>{
+          'workStatus': 'completed',
+          'workCompletedTime': nowIso,
+        };
+        if (dutyCompletePhoto != null && dutyCompletePhoto.isNotEmpty) {
+          patchPayload['dutyCompletePhoto'] = dutyCompletePhoto;
+        }
         final res = await http.patch(
           Uri.parse('$_baseUrl/attendance/$targetAttId'),
           headers: {
@@ -2626,10 +2662,7 @@ Future<List<dynamic>> fetchEmployees() async {
             'x-app-key': 'bf_pos_9f8d7e6c5b4a3210',
             if (token != null) 'Authorization': 'Bearer $token',
           },
-          body: jsonEncode({
-            'workStatus': 'completed',
-            'workCompletedTime': nowIso,
-          }),
+          body: jsonEncode(patchPayload),
         );
         if (res.statusCode == 200) {
           final data = jsonDecode(res.body);
@@ -2657,6 +2690,12 @@ Future<List<dynamic>> fetchEmployees() async {
 
     for (final url in endpoints) {
       try {
+        final bodyMap = <String, dynamic>{
+          'dateString': today,
+        };
+        if (dutyCompletePhoto != null && dutyCompletePhoto.isNotEmpty) {
+          bodyMap['dutyCompletePhoto'] = dutyCompletePhoto;
+        }
         final res = await http.post(
           Uri.parse(url),
           headers: {
@@ -2666,9 +2705,7 @@ Future<List<dynamic>> fetchEmployees() async {
             'x-app-key': 'bf_pos_9f8d7e6c5b4a3210',
             if (token != null) 'Authorization': 'Bearer $token',
           },
-          body: jsonEncode({
-            'dateString': today,
-          }),
+          body: jsonEncode(bodyMap),
         );
         if (res.statusCode == 200) {
           return jsonDecode(res.body) as Map<String, dynamic>;
@@ -2754,7 +2791,7 @@ Future<List<dynamic>> fetchEmployees() async {
             'x-app-key': 'bf_pos_9f8d7e6c5b4a3210',
             if (token != null) 'Authorization': 'Bearer $token',
           },
-        );
+        ).timeout(const Duration(seconds: 15));
         if (res.statusCode == 200) {
           final data = jsonDecode(res.body);
           if (data is Map<String, dynamic>) {

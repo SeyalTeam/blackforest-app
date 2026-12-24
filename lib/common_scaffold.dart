@@ -47,6 +47,7 @@ import 'package:blackforest_app/session_prefs.dart';
 import 'package:flutter_foreground_task/flutter_foreground_task.dart';
 import 'package:intl/intl.dart';
 import 'package:blackforest_app/notification_service.dart';
+import 'package:blackforest_app/rank_card_page.dart';
 import 'package:blackforest_app/table_cleaning_audit_dialog.dart';
 
 enum PageType {
@@ -167,99 +168,9 @@ class _CommonScaffoldState extends State<CommonScaffold> {
     _orderEventSub = GlobalKotRealtimeService.instance.onOrderEvent.listen((event) {
       if (!mounted) return;
       final statusAfter = (event['statusAfter']?.toString() ?? '').toLowerCase();
-      final billingId = (event['billingId'] ?? '').toString();
-
-      String rawTable = (event['tableName'] ??
-              event['tableNo'] ??
-              event['table'] ??
-              (event['tableDetails'] is Map ? event['tableDetails']['tableNumber'] : null) ??
-              '')
-          .toString()
-          .trim();
-      final rawSection = (event['section'] ??
-              (event['tableDetails'] is Map ? event['tableDetails']['section'] : null) ??
-              '')
-          .toString()
-          .trim();
-      final kotNum = (event['kotNumber'] ?? '').toString().trim();
-
-      String tableDisplay = '';
-      if (rawTable.isNotEmpty) {
-        if (!rawTable.toLowerCase().startsWith('table') && RegExp(r'^\d+$').hasMatch(rawTable)) {
-          rawTable = 'Table $rawTable';
-        }
-        tableDisplay = rawSection.isNotEmpty && !rawTable.contains(rawSection)
-            ? '$rawSection - $rawTable'
-            : rawTable;
-      } else if (rawSection.isNotEmpty) {
-        tableDisplay = rawSection;
-      } else if (kotNum.isNotEmpty) {
-        tableDisplay = 'KOT #$kotNum';
-      } else if (billingId.isNotEmpty) {
-        tableDisplay = 'Order #${billingId.length > 6 ? billingId.substring(billingId.length - 6) : billingId}';
-      } else {
-        tableDisplay = 'Takeaway';
-      }
-
-      final rawProdName = (event['productName'] ??
-              (event['itemSnapshot'] is Map ? event['itemSnapshot']['name'] : null) ??
-              '')
-          .toString()
-          .trim();
-      final productNamesList = event['productNames'];
-      String productsDisplay = '';
-      if (rawProdName.isNotEmpty) {
-        productsDisplay = rawProdName;
-      } else if (productNamesList is List && productNamesList.isNotEmpty) {
-        productsDisplay = productNamesList
-            .map((e) => e?.toString().trim() ?? '')
-            .where((s) => s.isNotEmpty)
-            .join(', ');
-      }
-
       if (statusAfter == 'confirmed' || statusAfter == 'ordered' || statusAfter == 'pending') {
         if (widget.pageType != PageType.kot) {
           CommonScaffold.incrementKotBadge();
-          ScaffoldMessenger.of(context).hideCurrentSnackBar();
-          final statusLabel = (statusAfter == 'confirmed')
-              ? 'Confirmed'
-              : (statusAfter == 'ordered' || statusAfter == 'pending')
-                  ? 'Ordered'
-                  : statusAfter.toUpperCase();
-          final itemOrProduct = productsDisplay.isNotEmpty ? productsDisplay : 'Order';
-          final snackText = '$tableDisplay - $itemOrProduct ($statusLabel)';
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-              content: Row(
-                children: [
-                  const Icon(Icons.bolt_rounded, color: Colors.amber, size: 24),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: Text(
-                      snackText,
-                      style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.white),
-                    ),
-                  ),
-                  TextButton(
-                    onPressed: () {
-                      ScaffoldMessenger.of(context).hideCurrentSnackBar();
-                      CommonScaffold.setUnreadKotCount(0);
-                      Navigator.pushAndRemoveUntil(
-                        context,
-                        _createRoute(const KotPage()),
-                        (route) => false,
-                      );
-                    },
-                    child: const Text('VIEW', style: TextStyle(color: Colors.amber, fontWeight: FontWeight.bold)),
-                  ),
-                ],
-              ),
-              backgroundColor: const Color(0xFF1E293B),
-              behavior: SnackBarBehavior.floating,
-              duration: const Duration(seconds: 5),
-              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-            ),
-          );
         }
       }
     });
@@ -334,7 +245,7 @@ class _CommonScaffoldState extends State<CommonScaffold> {
     if (widget.pageType != PageType.employee) {
       Navigator.pushAndRemoveUntil(
         context,
-        _createRoute(const EmployeePage()),
+        _createRoute(const EmployeePage(isLockedForAttendance: true)),
         (route) => false,
       );
     }
@@ -988,7 +899,7 @@ class _CommonScaffoldState extends State<CommonScaffold> {
 
       final response = await http
           .post(
-            Uri.parse('https://app.theblackforestcakes.com/api/call-waiter/ack'),
+            Uri.parse('https://bfc.theblackforestcakes.com/api/call-waiter/ack'),
             headers: {
               'Authorization': 'Bearer $token',
               'Content-Type': 'application/json',
@@ -1029,7 +940,7 @@ class _CommonScaffoldState extends State<CommonScaffold> {
           : 'Unable to acknowledge waiter call';
       final message = (body['message'] ?? backendError).toString().trim();
 
-      if (response.statusCode == 401 || response.statusCode == 403) {
+      if (response.statusCode == 401) {
         unawaited(
           AuthSessionManager.instance.handleUnauthorized(
             message: AuthSessionManager.defaultSessionExpiredMessage,
@@ -1177,7 +1088,7 @@ class _CommonScaffoldState extends State<CommonScaffold> {
     try {
       final response = await http
           .get(
-            Uri.parse('https://app.theblackforestcakes.com/api/users/me'),
+            Uri.parse('https://bfc.theblackforestcakes.com/api/users/me'),
             headers: {'Authorization': 'Bearer $token'},
           )
           .timeout(const Duration(seconds: 5));
@@ -1206,7 +1117,7 @@ class _CommonScaffoldState extends State<CommonScaffold> {
           );
           _logoutWithMessage("Logged in on another device.");
         }
-      } else if (response.statusCode == 401 || response.statusCode == 403) {
+      } else if (response.statusCode == 401) {
         await AuthSessionManager.instance.handleUnauthorized(
           message: AuthSessionManager.defaultSessionExpiredMessage,
         );
@@ -1304,7 +1215,7 @@ class _CommonScaffoldState extends State<CommonScaffold> {
 
           // 1. Find the log record that has an ACTIVE session
           final searchUrl =
-              'https://app.theblackforestcakes.com/api/attendance?where[user][equals]=$userId&where[activities.status][equals]=active&limit=1';
+              'https://bfc.theblackforestcakes.com/api/attendance?where[user][equals]=$userId&where[activities.status][equals]=active&limit=1';
           final searchResp = await http
               .get(
                 Uri.parse(searchUrl),
@@ -1343,7 +1254,7 @@ class _CommonScaffoldState extends State<CommonScaffold> {
                 final updateResp = await http
                     .patch(
                       Uri.parse(
-                        'https://app.theblackforestcakes.com/api/attendance/$sessionId',
+                        'https://bfc.theblackforestcakes.com/api/attendance/$sessionId',
                       ),
                       headers: {
                         'Authorization': 'Bearer $token',
@@ -1551,7 +1462,7 @@ class _CommonScaffoldState extends State<CommonScaffold> {
       final branchRes = await http
           .get(
             Uri.parse(
-              'https://app.theblackforestcakes.com/api/branches/$branchId?depth=1',
+              'https://bfc.theblackforestcakes.com/api/branches/$branchId?depth=1',
             ),
             headers: headers,
           )
@@ -2326,6 +2237,23 @@ class _CommonScaffoldState extends State<CommonScaffold> {
               ),
               ListTile(
                 leading: const Icon(
+                  Icons.assessment_outlined,
+                  color: Color(0xFF6A118E),
+                ),
+                title: const Text('My Score (Report Card)'),
+                onTap: () {
+                  _resetTimer();
+                  Navigator.pop(context);
+                  Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                      builder: (context) => const RankCardPage(),
+                    ),
+                  );
+                },
+              ),
+              ListTile(
+                leading: const Icon(
                   Icons.print_outlined,
                   color: Colors.black87,
                 ),
@@ -2944,7 +2872,7 @@ class _KotPageState extends State<KotPage> {
     String token,
   ) async {
     final billResponse = await http.get(
-      Uri.parse('https://app.theblackforestcakes.com/api/billings/$billId'),
+      Uri.parse('https://bfc.theblackforestcakes.com/api/billings/$billId'),
       headers: {
         'Authorization': 'Bearer $token',
         'Content-Type': 'application/json',
@@ -3600,7 +3528,7 @@ class _KotPageState extends State<KotPage> {
       return resolveApiAssetUrl(value);
     }
     if (value.startsWith('//')) return resolveApiAssetUrl('https:$value');
-    if (value.startsWith('app.theblackforestcakes.com')) {
+    if (value.startsWith('bfc.theblackforestcakes.com')) {
       return resolveApiAssetUrl('https://$value');
     }
     if (value.startsWith('/')) {
@@ -4365,7 +4293,7 @@ class _KotPageState extends State<KotPage> {
         final foundIds = <String>{};
         final response = await http.get(
           Uri.parse(
-            'https://app.theblackforestcakes.com/api/products?where[id][in]=$idsParam&depth=1&limit=100',
+            'https://bfc.theblackforestcakes.com/api/products?where[id][in]=$idsParam&depth=1&limit=100',
           ),
           headers: {
             'Authorization': 'Bearer $token',
@@ -4384,7 +4312,7 @@ class _KotPageState extends State<KotPage> {
         if (docs.isEmpty) {
           final fallbackResponse = await http.get(
             Uri.parse(
-              'https://app.theblackforestcakes.com/api/products?where[_id][in]=$idsParam&depth=1&limit=100',
+              'https://bfc.theblackforestcakes.com/api/products?where[_id][in]=$idsParam&depth=1&limit=100',
             ),
             headers: {
               'Authorization': 'Bearer $token',
@@ -4402,7 +4330,7 @@ class _KotPageState extends State<KotPage> {
         if (docs.isEmpty) {
           final productIdFallbackResponse = await http.get(
             Uri.parse(
-              'https://app.theblackforestcakes.com/api/products?where[productId][in]=$idsParam&depth=1&limit=100',
+              'https://bfc.theblackforestcakes.com/api/products?where[productId][in]=$idsParam&depth=1&limit=100',
             ),
             headers: {
               'Authorization': 'Bearer $token',
@@ -4458,7 +4386,7 @@ class _KotPageState extends State<KotPage> {
 
           final idEndpointResponse = await http.get(
             Uri.parse(
-              'https://app.theblackforestcakes.com/api/products/${Uri.encodeComponent(id)}?depth=1',
+              'https://bfc.theblackforestcakes.com/api/products/${Uri.encodeComponent(id)}?depth=1',
             ),
             headers: {
               'Authorization': 'Bearer $token',
@@ -4472,7 +4400,7 @@ class _KotPageState extends State<KotPage> {
           if (productDoc.isEmpty) {
             final productIdLookup = await http.get(
               Uri.parse(
-                'https://app.theblackforestcakes.com/api/products?where[productId][equals]=${Uri.encodeQueryComponent(id)}&depth=1&limit=1',
+                'https://bfc.theblackforestcakes.com/api/products?where[productId][equals]=${Uri.encodeQueryComponent(id)}&depth=1&limit=1',
               ),
               headers: {
                 'Authorization': 'Bearer $token',
@@ -4493,7 +4421,7 @@ class _KotPageState extends State<KotPage> {
           if (productDoc.isEmpty) {
             final upcLookup = await http.get(
               Uri.parse(
-                'https://app.theblackforestcakes.com/api/products?where[upc][equals]=${Uri.encodeQueryComponent(id)}&depth=1&limit=1',
+                'https://bfc.theblackforestcakes.com/api/products?where[upc][equals]=${Uri.encodeQueryComponent(id)}&depth=1&limit=1',
               ),
               headers: {
                 'Authorization': 'Bearer $token',
@@ -4562,7 +4490,7 @@ class _KotPageState extends State<KotPage> {
             final query = Uri.encodeQueryComponent(queryText);
             final response = await http.get(
               Uri.parse(
-                'https://app.theblackforestcakes.com/api/products?where[name][$operator]=$query&depth=1&limit=18',
+                'https://bfc.theblackforestcakes.com/api/products?where[name][$operator]=$query&depth=1&limit=18',
               ),
               headers: {
                 'Authorization': 'Bearer $token',
@@ -4657,7 +4585,7 @@ class _KotPageState extends State<KotPage> {
     if (cleanBillId.isEmpty || cleanToken.isEmpty || !mounted || _isRealtimeDisposed) return;
 
     try {
-      final url = 'https://app.theblackforestcakes.com/api/billings/$cleanBillId?depth=1';
+      final url = 'https://bfc.theblackforestcakes.com/api/billings/$cleanBillId?depth=1';
       final res = await http.get(
         Uri.parse(url),
         headers: {
@@ -4940,7 +4868,7 @@ class _KotPageState extends State<KotPage> {
       final tomorrowStartUtc = tomorrowStartLocal.toUtc().toIso8601String();
 
       String urlString =
-          'https://app.theblackforestcakes.com/api/billings?where[status][in][0]=pending&where[status][in][1]=ordered&where[status][in][2]=confirmed&where[status][in][3]=prepared&where[status][in][4]=delivered&where[createdAt][greater_than_equal]=$todayStartUtc&where[createdAt][less_than]=$tomorrowStartUtc&limit=100&sort=-updatedAt&depth=1';
+          'https://bfc.theblackforestcakes.com/api/billings?where[status][in][0]=pending&where[status][in][1]=ordered&where[status][in][2]=confirmed&where[status][in][3]=prepared&where[status][in][4]=delivered&where[createdAt][greater_than_equal]=$todayStartUtc&where[createdAt][less_than]=$tomorrowStartUtc&limit=100&sort=-updatedAt&depth=1';
       if (branchId.isNotEmpty) {
         urlString += '&where[branch][equals]=$branchId';
       }
@@ -4956,7 +4884,7 @@ class _KotPageState extends State<KotPage> {
       final tablesFuture = (branchId.isNotEmpty && token.isNotEmpty && cachedTables.isEmpty)
           ? http.get(
               Uri.parse(
-                'https://app.theblackforestcakes.com/api/tables?where[branch][equals]=$branchId&limit=1&depth=1',
+                'https://bfc.theblackforestcakes.com/api/tables?where[branch][equals]=$branchId&limit=1&depth=1',
               ),
               headers: {'Authorization': 'Bearer $token'},
             ).timeout(const Duration(seconds: 4)).catchError((_) => http.Response('', 500))
@@ -5504,7 +5432,7 @@ class _KotPageState extends State<KotPage> {
 
           return http.patch(
             Uri.parse(
-              'https://app.theblackforestcakes.com/api/billings/${activeItem.billId}',
+              'https://bfc.theblackforestcakes.com/api/billings/${activeItem.billId}',
             ),
             headers: {
               'Authorization': 'Bearer $token',
@@ -5531,7 +5459,7 @@ class _KotPageState extends State<KotPage> {
 
           updateResponse = await http.patch(
             Uri.parse(
-              'https://app.theblackforestcakes.com/api/billings/${activeItem.billId}/items/status',
+              'https://bfc.theblackforestcakes.com/api/billings/${activeItem.billId}/items/status',
             ),
             headers: {
               'Authorization': 'Bearer $token',
@@ -5549,7 +5477,7 @@ class _KotPageState extends State<KotPage> {
             await Future.delayed(const Duration(milliseconds: 350));
             updateResponse = await http.patch(
               Uri.parse(
-                'https://app.theblackforestcakes.com/api/billings/${activeItem.billId}/items/status',
+                'https://bfc.theblackforestcakes.com/api/billings/${activeItem.billId}/items/status',
               ),
               headers: {
                 'Authorization': 'Bearer $token',

@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
+import 'package:blackforest_app/app_grid_settings.dart';
 import 'package:blackforest_app/common_scaffold.dart';
 import 'package:blackforest_app/stock_provider.dart';
 import 'package:blackforest_app/api_config.dart';
@@ -103,6 +104,7 @@ class _StockOrderPageState extends State<StockOrderPage> {
   @override
   void initState() {
     super.initState();
+    AppGridSettings.init();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       final sp = Provider.of<StockProvider>(context, listen: false);
       sp.syncBranchId();
@@ -413,18 +415,18 @@ class _StockOrderPageState extends State<StockOrderPage> {
               ? (!_searchShowAsGrid
                   ? _buildGoogleSearchList(context, sp)
                   : _buildProductGrid(context, sp))
-              : LayoutBuilder(
-                  builder: (context, constraints) {
-                    final width = constraints.maxWidth;
-                    final crossAxisCount = (width > 600) ? 5 : 3;
+              : ValueListenableBuilder<int>(
+                  valueListenable: AppGridSettings.stockOrderColumnCount,
+                  builder: (context, colCount, _) {
+                    final crossAxisCount = (colCount == 3) ? 3 : 2;
                     return GridView.builder(
                       padding: const EdgeInsets.all(12),
                       itemCount: sp.categories.length,
                       gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
                         crossAxisCount: crossAxisCount,
-                        crossAxisSpacing: 12,
-                        mainAxisSpacing: 12,
-                        childAspectRatio: 0.75,
+                        crossAxisSpacing: crossAxisCount == 2 ? 12 : 10,
+                        mainAxisSpacing: crossAxisCount == 2 ? 12 : 10,
+                        childAspectRatio: crossAxisCount == 2 ? 0.85 : 0.75,
                       ),
                       itemBuilder: (_, i) {
                         final c = sp.categories[i];
@@ -1082,17 +1084,17 @@ class _StockOrderPageState extends State<StockOrderPage> {
       );
     }
 
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        final width = constraints.maxWidth;
-        final crossAxisCount = (width > 600) ? 5 : 3;
+    return ValueListenableBuilder<int>(
+      valueListenable: AppGridSettings.stockOrderColumnCount,
+      builder: (context, colCount, _) {
+        final crossAxisCount = (colCount == 3) ? 3 : 2;
         return GridView.builder(
           padding: const EdgeInsets.all(10),
           gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
             crossAxisCount: crossAxisCount,
-            crossAxisSpacing: 10,
-            mainAxisSpacing: 10,
-            childAspectRatio: 0.75,
+            crossAxisSpacing: crossAxisCount == 2 ? 12 : 10,
+            mainAxisSpacing: crossAxisCount == 2 ? 12 : 10,
+            childAspectRatio: crossAxisCount == 2 ? 0.85 : 0.75,
           ),
           itemCount: combinedProducts.length,
           itemBuilder: (_, i) {

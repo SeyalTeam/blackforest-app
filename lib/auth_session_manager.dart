@@ -10,6 +10,8 @@ import 'package:blackforest_app/api_server_prefs.dart';
 import 'package:blackforest_app/session_prefs.dart';
 import 'package:blackforest_app/app_update_required_page.dart';
 import 'package:blackforest_app/app_version.dart';
+import 'package:blackforest_app/geofence_util.dart';
+import 'package:blackforest_app/safe_secure_storage.dart';
 
 class AuthSessionManager {
   AuthSessionManager._();
@@ -20,13 +22,11 @@ class AuthSessionManager {
       'Session expired. Please login again.';
 
   static const Duration _meTimeout = Duration(seconds: 8);
-  static const Duration _locationTimeout = Duration(seconds: 6);
   static const Set<String> _strictGeoRoles = <String>{
     'branch',
     'waiter',
     'cashier',
   };
-  static const double _geoFenceGraceMeters = 12;
 
   GlobalKey<NavigatorState>? _navigatorKey;
   Timer? _heartbeatTimer;
@@ -77,7 +77,7 @@ class AuthSessionManager {
         return;
       }
 
-      if (response.statusCode == 401 || response.statusCode == 403) {
+      if (response.statusCode == 401) {
         await handleUnauthorized(message: defaultSessionExpiredMessage);
         return;
       }
@@ -169,8 +169,6 @@ class AuthSessionManager {
 
     final branchLat = prefs.getDouble('branchLat');
     final branchLng = prefs.getDouble('branchLng');
-    final configuredRadius = prefs.getInt('branchRadius') ?? 100;
-    final branchRadius = configuredRadius <= 0 ? 100 : configuredRadius;
     if (branchLat == null || branchLng == null) return;
 
     final isLocationServiceEnabled =
@@ -193,31 +191,22 @@ class AuthSessionManager {
       return;
     }
 
-    Position? position;
     try {
-      position = await Geolocator.getLastKnownPosition();
-      position ??= await Geolocator.getCurrentPosition(
-        locationSettings: const LocationSettings(
-          accuracy: LocationAccuracy.medium,
-        ),
-      ).timeout(_locationTimeout);
-    } catch (_) {
-      // Ignore transient location fetch issues and keep the active session.
-      return;
-    }
-    final distance = Geolocator.distanceBetween(
-      position.latitude,
-      position.longitude,
-      branchLat,
-      branchLng,
-    );
-    final allowedDistance = branchRadius + _geoFenceGraceMeters;
-    if (distance <= allowedDistance) return;
+      final geo = await GeofenceUtil.checkLocationAndGeofence();
 
-    await handleUnauthorized(
-      message:
-          'Session ended: you are outside the allowed branch location. Please login again from your branch.',
-    );
+      if (geo.hasError || geo.position == null) {
+        return;
+      }
+
+      if (geo.isOutside && !geo.isInside) {
+        await handleUnauthorized(
+          message:
+              'Session ended: you are outside the allowed branch location. Please login again from your branch.',
+        );
+      }
+    } catch (_) {
+      // Ignore transient location/API errors and keep the active session.
+    }
   }
 
   Future<void> handleUnauthorized({String? message}) async {
@@ -231,6 +220,11 @@ class AuthSessionManager {
       stopHeartbeat();
       final prefs = await SharedPreferences.getInstance();
       await clearSessionPreservingFavorites(prefs);
+      try {
+        const storage = SafeSecureStorage();
+        await storage.delete(key: 'token');
+        await storage.write(key: 'isLoggedIn', value: 'false');
+      } catch (_) {}
       await prefs.setString(pendingLogoutMessageKey, resolvedMessage);
 
       final nav = _navigatorKey?.currentState;

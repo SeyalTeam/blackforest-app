@@ -1,12 +1,12 @@
 import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/material.dart';
-import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:http/http.dart' as http;
 import 'package:intl/intl.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'api_config.dart';
+import 'safe_secure_storage.dart';
 import 'waiter_call_history_service.dart';
 import 'waiter_live_call_service.dart';
 
@@ -201,7 +201,7 @@ class _WaiterCallHistoryPageState extends State<WaiterCallHistoryPage> {
 
   Future<String?> _readToken() async {
     try {
-      const storage = FlutterSecureStorage();
+      const storage = SafeSecureStorage();
       final token = await storage.read(key: 'token');
       if (token != null && token.trim().isNotEmpty) return token.trim();
     } catch (_) {}

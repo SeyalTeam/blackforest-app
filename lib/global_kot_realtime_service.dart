@@ -4,7 +4,7 @@ import 'dart:io' as io;
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:audioplayers/audioplayers.dart';
-import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:blackforest_app/safe_secure_storage.dart';
 import 'package:blackforest_app/api_server_prefs.dart';
 import 'package:blackforest_app/notification_service.dart';
 import 'package:blackforest_app/common_scaffold.dart';
@@ -74,7 +74,7 @@ class GlobalKotRealtimeService {
     _wsToken = (prefs.getString('token') ?? prefs.getString('auth_token') ?? '').trim();
     if (_wsToken.isEmpty) {
       try {
-        const storage = FlutterSecureStorage();
+        const storage = SafeSecureStorage();
         _wsToken = (await storage.read(key: 'token') ?? '').trim();
       } catch (_) {}
     }
@@ -191,7 +191,7 @@ class GlobalKotRealtimeService {
       final primaryHost = apiHostActive.trim().isNotEmpty ? apiHostActive.trim() : apiHostPrimary;
       final candidateHosts = <String>[
         primaryHost,
-        if (primaryHost != 'app.theblackforestcakes.com') 'app.theblackforestcakes.com',
+        if (primaryHost != 'bfc.theblackforestcakes.com') 'bfc.theblackforestcakes.com',
         if (primaryHost != 'blackforest.vseyal.com') 'blackforest.vseyal.com',
       ];
 

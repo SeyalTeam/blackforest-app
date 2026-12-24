@@ -3,9 +3,9 @@ import 'dart:ui';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_background_service/flutter_background_service.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
-import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'attendance_manager.dart';
+import 'safe_secure_storage.dart';
 
 Future<void> initializeService() async {
   final service = FlutterBackgroundService();
@@ -58,7 +58,7 @@ void onStart(ServiceInstance service) async {
   DartPluginRegistrant.ensureInitialized();
   WidgetsFlutterBinding.ensureInitialized();
 
-  const storage = FlutterSecureStorage();
+  const storage = SafeSecureStorage();
 
   // 1. Immediately start native movement-based position stream (instant geofence detection)
   AttendanceManager.startPositionStream(isBackground: true);

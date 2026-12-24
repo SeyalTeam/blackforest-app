@@ -157,11 +157,12 @@ class HomeNavigationService {
       final response = await http
           .get(
             Uri.parse(
-              'https://app.theblackforestcakes.com/api/globals/widget-settings?depth=1',
+              'https://bfc.theblackforestcakes.com/api/globals/widget-settings?depth=1',
             ),
             headers: {
               'Authorization': 'Bearer $token',
               'Content-Type': 'application/json',
+              http.skipUnauthorizedLogoutHeaderName: 'true',
             },
           )
           .timeout(const Duration(seconds: 8));
@@ -196,11 +197,12 @@ class HomeNavigationService {
       final response = await http
           .get(
             Uri.parse(
-              'https://app.theblackforestcakes.com/api/tables?where[branch][equals]=$branchId&limit=1&depth=1',
+              'https://bfc.theblackforestcakes.com/api/tables?where[branch][equals]=$branchId&limit=1&depth=1',
             ),
             headers: {
               'Authorization': 'Bearer $token',
               'Content-Type': 'application/json',
+              http.skipUnauthorizedLogoutHeaderName: 'true',
             },
           )
           .timeout(const Duration(seconds: 8));

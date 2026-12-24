@@ -14,6 +14,7 @@ import 'package:blackforest_app/api_server_prefs.dart';
 import 'package:blackforest_app/product_popularity_service.dart';
 import 'package:blackforest_app/widgets/rolling_qty_text.dart';
 import 'package:blackforest_app/widgets/product_rating_badge.dart';
+import 'package:blackforest_app/app_grid_settings.dart';
 import 'package:blackforest_app/geo_settings_manager.dart';
 
 class _FilledTrianglePainter extends CustomPainter {
@@ -464,6 +465,7 @@ class _ProductsPageState extends State<ProductsPage> {
   @override
   void initState() {
     super.initState();
+    AppGridSettings.init();
     _ensureCartMode();
     unawaited(_loadFavoriteProducts());
     if (_isHomeMode) {
@@ -814,7 +816,7 @@ class _ProductsPageState extends State<ProductsPage> {
     try {
       final response = await http.get(
         Uri.parse(
-          'https://app.theblackforestcakes.com/api/globals/widget-settings?depth=1',
+          'https://bfc.theblackforestcakes.com/api/globals/widget-settings?depth=1',
         ),
         headers: {
           'Authorization': 'Bearer $token',
@@ -984,7 +986,7 @@ class _ProductsPageState extends State<ProductsPage> {
     try {
       final response = await http.get(
         Uri.parse(
-          'https://app.theblackforestcakes.com/api/categories?where[id][in]=${ids.join(',')}&depth=1&limit=100',
+          'https://bfc.theblackforestcakes.com/api/categories?where[id][in]=${ids.join(',')}&depth=1&limit=100',
         ),
         headers: {
           'Authorization': 'Bearer $token',
@@ -1052,7 +1054,7 @@ class _ProductsPageState extends State<ProductsPage> {
   Future<void> _fetchUserData(String token) async {
     try {
       final response = await http.get(
-        Uri.parse('https://app.theblackforestcakes.com/api/users/me?depth=0'),
+        Uri.parse('https://bfc.theblackforestcakes.com/api/users/me?depth=0'),
         headers: {'Authorization': 'Bearer $token'},
       );
       if (response.statusCode == 200) {
@@ -1167,7 +1169,7 @@ class _ProductsPageState extends State<ProductsPage> {
 
       // 2. Fallback to Branches Collection
       final allBranchesResponse = await http.get(
-        Uri.parse('https://app.theblackforestcakes.com/api/branches?depth=0'),
+        Uri.parse('https://bfc.theblackforestcakes.com/api/branches?depth=0'),
         headers: {'Authorization': 'Bearer $token'},
       );
       if (allBranchesResponse.statusCode == 200) {
@@ -1278,7 +1280,7 @@ class _ProductsPageState extends State<ProductsPage> {
     for (final idChunk in _chunked<String>(ids, 60)) {
       final response = await http.get(
         Uri.parse(
-          'https://app.theblackforestcakes.com/api/products?where[id][in]=${idChunk.join(',')}&depth=2&limit=${idChunk.length}',
+          'https://bfc.theblackforestcakes.com/api/products?where[id][in]=${idChunk.join(',')}&depth=2&limit=${idChunk.length}',
         ),
         headers: {'Authorization': 'Bearer $token'},
       );
@@ -1399,7 +1401,7 @@ class _ProductsPageState extends State<ProductsPage> {
 
         final response = await http.get(
           Uri.parse(
-            'https://app.theblackforestcakes.com/api/widgets/billing-menu',
+            'https://bfc.theblackforestcakes.com/api/widgets/billing-menu',
           ).replace(
             queryParameters: <String, String>{
               'mode': 'products',
@@ -1457,7 +1459,7 @@ class _ProductsPageState extends State<ProductsPage> {
       }
 
       final url =
-          'https://app.theblackforestcakes.com/api/products?where[category][equals]=${widget.categoryId}&limit=100&depth=2';
+          'https://bfc.theblackforestcakes.com/api/products?where[category][equals]=${widget.categoryId}&limit=100&depth=2';
       final response = await http.get(
         Uri.parse(url),
         headers: {'Authorization': 'Bearer $token'},
@@ -1651,7 +1653,7 @@ class _ProductsPageState extends State<ProductsPage> {
       return resolveApiAssetUrl(value);
     }
     if (value.startsWith('//')) return resolveApiAssetUrl('https:$value');
-    if (value.startsWith('app.theblackforestcakes.com')) {
+    if (value.startsWith('bfc.theblackforestcakes.com')) {
       return resolveApiAssetUrl('https://$value');
     }
     if (value.startsWith('/')) return resolveApiAssetUrl(value);
@@ -2778,16 +2780,12 @@ class _ProductsPageState extends State<ProductsPage> {
     List<Map<String, dynamic>> visibleProducts, {
     required double bottomInset,
   }) {
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        final width = constraints.maxWidth;
-        final crossAxisCount = width > 960
-            ? 4
-            : width > 680
-            ? 3
-            : 2;
-        final spacing = width > 680 ? 16.0 : 14.0;
-        final aspectRatio = width > 680 ? 0.62 : 0.59;
+    return ValueListenableBuilder<int>(
+      valueListenable: AppGridSettings.billingColumnCount,
+      builder: (context, colCount, _) {
+        final crossAxisCount = (colCount == 3) ? 3 : 2;
+        final spacing = crossAxisCount == 3 ? 12.0 : 14.0;
+        final aspectRatio = crossAxisCount == 3 ? 0.55 : 0.59;
 
         return CustomScrollView(
           physics: const AlwaysScrollableScrollPhysics(),
@@ -3361,10 +3359,10 @@ class _ProductsPageState extends State<ProductsPage> {
         cartProvider,
       );
     } else {
-      content = LayoutBuilder(
-        builder: (context, constraints) {
-          final width = constraints.maxWidth;
-          final crossAxisCount = (width > 600) ? 5 : 3;
+      content = ValueListenableBuilder<int>(
+        valueListenable: AppGridSettings.billingColumnCount,
+        builder: (context, colCount, _) {
+          final crossAxisCount = (colCount == 3) ? 3 : 2;
           return GridView.builder(
             physics: const AlwaysScrollableScrollPhysics(),
             padding: const EdgeInsets.all(10),
@@ -3372,7 +3370,7 @@ class _ProductsPageState extends State<ProductsPage> {
               crossAxisCount: crossAxisCount,
               crossAxisSpacing: 10,
               mainAxisSpacing: 10,
-              childAspectRatio: 0.75,
+              childAspectRatio: crossAxisCount == 3 ? 0.75 : 0.85,
             ),
             itemCount: visibleProducts.length,
             itemBuilder: (context, index) {

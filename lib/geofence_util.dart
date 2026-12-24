@@ -5,20 +5,26 @@ import 'geo_settings_manager.dart';
 
 class GeofenceResult {
   final bool isInside;
+  final bool isOutside;
   final Position? position;
   final String? branchName;
   final String? branchId;
   final double? distance;
   final double? radius;
+  final double? accuracy;
+  final bool hasError;
   final String? errorMessage;
 
   const GeofenceResult({
     required this.isInside,
+    this.isOutside = false,
     this.position,
     this.branchName,
     this.branchId,
     this.distance,
     this.radius,
+    this.accuracy,
+    this.hasError = false,
     this.errorMessage,
   });
 }
@@ -33,12 +39,15 @@ class GeofenceUtil {
     String? targetBranchName,
     List<dynamic>? customBranches,
     Map<String, dynamic>? customGeoSettings,
+    bool forceRefresh = false,
+    bool highAccuracyOnly = false,
   }) async {
     bool serviceEnabled = await Geolocator.isLocationServiceEnabled();
     if (!serviceEnabled) {
       debugPrint('GeofenceUtil: Location services are disabled.');
       return const GeofenceResult(
         isInside: false,
+        hasError: true,
         errorMessage: 'Location services are disabled. Please enable GPS.',
       );
     }
@@ -64,33 +73,53 @@ class GeofenceUtil {
     }
 
     Position? position = existingPosition;
+    bool usedStaleLastKnown = false;
+    if (position != null) {
+      final posAgeSecs = DateTime.now().difference(position.timestamp).inSeconds;
+      if (posAgeSecs > 45 || highAccuracyOnly) {
+        position = null;
+      }
+    }
     if (position == null) {
       // 1. Instant check: Use warm cached position if fresh (< 2 mins old and accurate)
-      try {
-        final lastKnown = await Geolocator.getLastKnownPosition();
-        if (lastKnown != null) {
-          final age = DateTime.now().difference(lastKnown.timestamp);
-          if (age.inMinutes < 2 && lastKnown.accuracy <= 45.0) {
-            position = lastKnown;
-            debugPrint('GeofenceUtil: Using fresh lastKnownPosition (${lastKnown.accuracy}m, ${age.inSeconds}s old)');
+      if (!forceRefresh && !highAccuracyOnly) {
+        try {
+          final lastKnown = await Geolocator.getLastKnownPosition();
+          if (lastKnown != null) {
+            final age = DateTime.now().difference(lastKnown.timestamp);
+            if (age.inMinutes < 2 && lastKnown.accuracy <= 45.0) {
+              position = lastKnown;
+              debugPrint('GeofenceUtil: Using fresh lastKnownPosition (${lastKnown.accuracy}m, ${age.inSeconds}s old)');
+            }
           }
-        }
-      } catch (_) {}
+        } catch (_) {}
+      }
 
-      // 2. If no fresh cached position, acquire assisted medium fix (instant indoor fix via WiFi/cell)
+      // 2. If no fresh cached position, acquire live GPS fix
       if (position == null) {
         try {
           position = await Geolocator.getCurrentPosition(
-            locationSettings: const LocationSettings(
-              accuracy: LocationAccuracy.medium,
+            locationSettings: LocationSettings(
+              accuracy: highAccuracyOnly
+                  ? LocationAccuracy.high
+                  : LocationAccuracy.medium,
             ),
-          ).timeout(const Duration(milliseconds: 3500));
+          ).timeout(
+            Duration(milliseconds: highAccuracyOnly ? 6000 : 3500),
+          );
         } catch (e) {
-          debugPrint('GeofenceUtil medium accuracy fix failed/timeout: $e');
-          try {
-            // 3. Fallback to any last known position before failing
-            position = await Geolocator.getLastKnownPosition();
-          } catch (_) {}
+          debugPrint('GeofenceUtil location fix failed/timeout (highAccuracy=$highAccuracyOnly): $e');
+          if (!highAccuracyOnly) {
+            try {
+              // 3. Fallback to last known position (marked stale if > 90s so it never triggers exit punch-out)
+              final lastKnown = await Geolocator.getLastKnownPosition();
+              if (lastKnown != null) {
+                position = lastKnown;
+                usedStaleLastKnown =
+                    DateTime.now().difference(lastKnown.timestamp).inSeconds > 90;
+              }
+            } catch (_) {}
+          }
         }
       }
     }
@@ -179,8 +208,10 @@ class GeofenceUtil {
         final hasTarget = (targetBranchId != null && targetBranchId.isNotEmpty) ||
             (targetBranchName != null && targetBranchName.isNotEmpty);
 
-        // Collect all branches where the device is currently inside
+        // Collect all branches where the device is currently inside + track exit hysteresis (+40m)
         final insideBranches = <Map<String, dynamic>>[];
+        bool anyWithinExitBuffer = false;
+        bool targetWithinExitBuffer = false;
 
         for (var loc in allLocations) {
           final lat = loc['latitude'];
@@ -190,11 +221,12 @@ class GeofenceUtil {
           // Indoor GPS drift tolerance:
           // Concrete roofs, metal structures, and store layout create 20-50m drift.
           // Base tolerance is 60m. If the phone's reported accuracy uncertainty is higher than 30m,
-          // safely incorporate the delta (capped to 40m extra) so users inside the building are not rejected.
-          final double extraAccuracy = (position.accuracy > 30.0 && position.accuracy <= 100.0)
-              ? (position.accuracy - 30.0)
+          // safely incorporate the delta (capped to 60m extra) so users inside the building are not rejected.
+          final double extraAccuracy = (position.accuracy > 30.0)
+              ? (position.accuracy - 30.0).clamp(0.0, 60.0)
               : 0.0;
           final double effectiveRadius = radius + 60.0 + extraAccuracy;
+          final double exitRadius = effectiveRadius + 40.0;
 
           if (lat != null && lng != null) {
             final double latD = (lat is num)
@@ -246,7 +278,14 @@ class GeofenceUtil {
                   targetDistance = distance;
                   targetRadius = effectiveRadius;
                 }
+                if (distance <= exitRadius) {
+                  targetWithinExitBuffer = true;
+                }
               }
+            }
+
+            if (distance <= exitRadius) {
+              anyWithinExitBuffer = true;
             }
 
             if (distance <= effectiveRadius) {
@@ -288,11 +327,13 @@ class GeofenceUtil {
           if (matchedInside.isNotEmpty) {
             return GeofenceResult(
               isInside: true,
+              isOutside: false,
               position: position,
               branchName: matchedInside['branchName'],
               branchId: matchedInside['branchId'],
               distance: matchedInside['distance'],
               radius: matchedInside['radius'],
+              accuracy: position.accuracy,
             );
           }
 
@@ -300,6 +341,11 @@ class GeofenceUtil {
           final expName = (targetBranchName != null && targetBranchName.isNotEmpty)
               ? targetBranchName
               : 'assigned branch';
+          final double maxOutsideAccuracy = highAccuracyOnly ? 50.0 : 65.0;
+          final bool confirmedOutside =
+              !usedStaleLastKnown &&
+              !targetWithinExitBuffer &&
+              (position.accuracy <= maxOutsideAccuracy);
 
           // Check if user is inside a different branch:
           if (insideBranches.isNotEmpty) {
@@ -310,11 +356,13 @@ class GeofenceUtil {
             );
             return GeofenceResult(
               isInside: false,
+              isOutside: confirmedOutside,
               position: position,
               branchName: actual['branchName'],
               branchId: actual['branchId'],
               distance: actual['distance'],
               radius: actual['radius'],
+              accuracy: position.accuracy,
               errorMessage:
                   'GPS mismatch: You are at "$actualName", but this branch PIN is for "$expName". Please enter the PIN for "$actualName".',
             );
@@ -327,11 +375,13 @@ class GeofenceUtil {
               : '';
           return GeofenceResult(
             isInside: false,
+            isOutside: confirmedOutside,
             position: position,
             branchName: nearestBranchName,
             branchId: nearestBranchId,
             distance: distToReport,
             radius: targetDistance.isFinite ? targetRadius : nearestRadius,
+            accuracy: position.accuracy,
             errorMessage:
                 'You are not inside "$expName"$targetDistStr. Login is only allowed when physically inside the branch.',
           );
@@ -340,27 +390,36 @@ class GeofenceUtil {
           final first = insideBranches.first;
           return GeofenceResult(
             isInside: true,
+            isOutside: false,
             position: position,
             branchName: first['branchName'],
             branchId: first['branchId'],
             distance: first['distance'],
             radius: first['radius'],
+            accuracy: position.accuracy,
           );
         }
 
+        final double maxOutsideAccuracy = highAccuracyOnly ? 50.0 : 65.0;
+        final bool confirmedOutside =
+            !usedStaleLastKnown &&
+            !anyWithinExitBuffer &&
+            (position.accuracy <= maxOutsideAccuracy);
         final nearestDisplay = (nearestBranchName != null && nearestBranchName.isNotEmpty)
             ? nearestBranchName
             : 'branch';
         debugPrint(
-          'GeofenceUtil: OUTSIDE all branches. Nearest: ${nearestDistance.toStringAsFixed(1)}m (allowed: ${nearestRadius.toStringAsFixed(1)}m)',
+          'GeofenceUtil: OUTSIDE all branches. Nearest: ${nearestDistance.toStringAsFixed(1)}m (allowed: ${nearestRadius.toStringAsFixed(1)}m), exitHysteresis: $anyWithinExitBuffer, acc: ${position.accuracy.toStringAsFixed(1)}m',
         );
         return GeofenceResult(
           isInside: false,
+          isOutside: confirmedOutside,
           position: position,
           branchName: nearestBranchName,
           branchId: nearestBranchId,
           distance: nearestDistance,
           radius: nearestRadius,
+          accuracy: position.accuracy,
           errorMessage:
               'Not inside any branch geofence. Nearest is $nearestDisplay (${nearestDistance.toStringAsFixed(0)}m away).',
         );
@@ -369,6 +428,7 @@ class GeofenceUtil {
       debugPrint('GeofenceUtil API error: $e');
       return GeofenceResult(
         isInside: false,
+        hasError: true,
         position: position,
         errorMessage: 'Geofence API error: $e',
       );
@@ -376,6 +436,7 @@ class GeofenceUtil {
 
     return GeofenceResult(
       isInside: false,
+      hasError: true,
       position: position,
       errorMessage: 'Unable to verify location against branch circles.',
     );

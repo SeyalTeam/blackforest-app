@@ -3,8 +3,8 @@ import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:blackforest_app/app_http.dart' as http;
+import 'package:blackforest_app/safe_secure_storage.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -58,7 +58,7 @@ class _IdleTimeoutWrapperState extends State<IdleTimeoutWrapper>
         ).clearAllDrafts(notify: false);
       } catch (_) {}
     }
-    const storage = FlutterSecureStorage();
+    const storage = SafeSecureStorage();
     await storage.deleteAll();
     final prefs = await SharedPreferences.getInstance();
     await clearSessionPreservingFavorites(prefs);
@@ -472,6 +472,7 @@ class _LoginPageState extends State<LoginPage> {
         targetBranchName: bName.isNotEmpty ? bName : null,
         customBranches: _cachedBranchesList,
         customGeoSettings: _cachedGeoSettings,
+        forceRefresh: forceGpsRefresh,
       );
 
       if (requestId != _locationCheckRequestId || !mounted) return;
@@ -514,20 +515,51 @@ class _LoginPageState extends State<LoginPage> {
   Future<void> _checkExistingSession() async {
     try {
       final prefs = await SharedPreferences.getInstance();
-      const storage = FlutterSecureStorage();
-      final token =
-          (await storage.read(key: 'token')) ?? prefs.getString('token');
+      final pendingMsg = prefs.getString('pendingLogoutMessage');
+      const storage = SafeSecureStorage();
+      if (pendingMsg != null && pendingMsg.trim().isNotEmpty) {
+        await prefs.remove('pendingLogoutMessage');
+        await prefs.remove('token');
+        await storage.delete(key: 'token');
+        if (mounted) {
+          final msgToShow = pendingMsg.trim();
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (!mounted) return;
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(
+                content: Text(msgToShow),
+                backgroundColor: const Color(0xFF1A202C),
+                behavior: SnackBarBehavior.floating,
+                duration: const Duration(seconds: 4),
+              ),
+            );
+          });
+        }
+        return;
+      }
+
+      final prefsToken = prefs.getString('token')?.trim();
+      final storageToken = (await storage.read(key: 'token'))?.trim();
+      final token = (prefsToken != null && prefsToken.isNotEmpty)
+          ? prefsToken
+          : storageToken;
 
       if (token != null && token.isNotEmpty) {
         // Validate token by fetching user profile
         final res = await http
             .get(
               Uri.parse('${ApiConfig.baseUrl}/users/me'),
-              headers: {'Authorization': 'Bearer $token'},
+              headers: {
+                'Authorization': 'Bearer $token',
+                http.skipUnauthorizedLogoutHeaderName: 'true',
+              },
             )
             .timeout(const Duration(seconds: 8));
 
         if (res.statusCode == 200) {
+          if ((prefs.getString('token') ?? '').isEmpty) {
+            await prefs.setString('token', token);
+          }
           unawaited(GlobalKotRealtimeService.instance.connect());
           if (!mounted) return;
           final isPunchedIn = await AttendanceManager.instance
@@ -537,7 +569,7 @@ class _LoginPageState extends State<LoginPage> {
             Navigator.of(context).pushReplacement(
               MaterialPageRoute(
                 builder: (_) => const IdleTimeoutWrapper(
-                  child: EmployeePage(),
+                  child: EmployeePage(isLockedForAttendance: true),
                 ),
               ),
             );
@@ -928,8 +960,30 @@ class _LoginPageState extends State<LoginPage> {
 
       if (res.statusCode == 200) {
         final data = jsonDecode(res.body);
-        final token = data['token']?.toString() ?? '';
-        final user = data['user'] ?? {};
+        final token = (data['token'] ??
+                (data['data'] is Map ? data['data']['token'] : null))
+            ?.toString()
+            .trim() ??
+            '';
+        final user = data['user'] ??
+            (data['data'] is Map ? data['data']['user'] : null) ??
+            {};
+
+        if (token.isEmpty) {
+          if (mounted) {
+            setState(() => _isLoading = false);
+            ScaffoldMessenger.of(context).showSnackBar(
+              const SnackBar(
+                content: Text(
+                  'Login failed: authentication token was missing. Please try again.',
+                ),
+                backgroundColor: Color(0xFFC62828),
+                behavior: SnackBarBehavior.floating,
+              ),
+            );
+          }
+          return;
+        }
 
         // Fetch full profile to populate nested fields like employee, branch, kitchen
         Map<String, dynamic> fullUser = user is Map<String, dynamic> ? user : {};
@@ -937,7 +991,10 @@ class _LoginPageState extends State<LoginPage> {
           try {
             final profileRes = await http.get(
               Uri.parse('${ApiConfig.baseUrl}/users/me?depth=2'),
-              headers: {'Authorization': 'Bearer $token'},
+              headers: {
+                'Authorization': 'Bearer $token',
+                http.skipUnauthorizedLogoutHeaderName: 'true',
+              },
             );
             if (profileRes.statusCode == 200) {
               final pData = jsonDecode(profileRes.body);
@@ -1010,13 +1067,26 @@ class _LoginPageState extends State<LoginPage> {
         final bool isExemptRole = userRole == 'watcher' || userRole == 'superadmin' || userRole == 'admin';
         if (!isExemptRole) {
           try {
-            final geoResult = await GeofenceUtil.checkLocationAndGeofence(
-              existingPosition: (loginPosition != null && loginPosition.accuracy <= 100.0) ? loginPosition : null,
+            var geoResult = await GeofenceUtil.checkLocationAndGeofence(
+              existingPosition:
+                  (loginPosition != null && loginPosition.accuracy <= 60.0)
+                      ? loginPosition
+                      : null,
               targetBranchId: branchId.isNotEmpty ? branchId : null,
               targetBranchName: branchName.isNotEmpty ? branchName : null,
               customBranches: _cachedBranchesList,
               customGeoSettings: _cachedGeoSettings,
             );
+
+            if (!geoResult.isInside && loginPosition != null) {
+              geoResult = await GeofenceUtil.checkLocationAndGeofence(
+                targetBranchId: branchId.isNotEmpty ? branchId : null,
+                targetBranchName: branchName.isNotEmpty ? branchName : null,
+                customBranches: _cachedBranchesList,
+                customGeoSettings: _cachedGeoSettings,
+                forceRefresh: true,
+              );
+            }
 
             if (!geoResult.isInside) {
               if (mounted) {
@@ -1092,7 +1162,7 @@ class _LoginPageState extends State<LoginPage> {
         }
 
         // Save to FlutterSecureStorage now that geofence is strictly verified
-        const storage = FlutterSecureStorage();
+        const storage = SafeSecureStorage();
         await storage.write(key: 'isLoggedIn', value: 'true');
         await storage.write(key: 'token', value: token);
         await storage.write(key: 'userId', value: userId);
@@ -1115,6 +1185,7 @@ class _LoginPageState extends State<LoginPage> {
 
         // Save to SharedPreferences for compatibility with existing billing modules
         final prefs = await SharedPreferences.getInstance();
+        await prefs.remove('pendingLogoutMessage');
         await prefs.setString('token', token);
         await prefs.setString('userId', userId);
         await prefs.setString('user_id', userId);
@@ -1215,11 +1286,17 @@ class _LoginPageState extends State<LoginPage> {
             final bRes = await http
                 .get(
                   Uri.parse('${ApiConfig.baseUrl}/branches/$branchId'),
-                  headers: {'Authorization': 'Bearer $token'},
+                  headers: {
+                    'Authorization': 'Bearer $token',
+                    http.skipUnauthorizedLogoutHeaderName: 'true',
+                  },
                 )
                 .timeout(const Duration(seconds: 4));
             if (bRes.statusCode == 200) {
-              final bData = jsonDecode(bRes.body);
+              final rawBranchData = jsonDecode(bRes.body);
+              final bData = (rawBranchData is Map && rawBranchData['doc'] is Map)
+                  ? rawBranchData['doc']
+                  : rawBranchData;
               final comp = bData['company'];
               final compId = comp is Map
                   ? (comp['id'] ?? comp['_id'])?.toString()
@@ -1256,15 +1333,42 @@ class _LoginPageState extends State<LoginPage> {
           unawaited(KotAutoPrintService.startService());
         }
 
-        unawaited(AttendanceManager.instance.checkAttendanceStatus(prefs: prefs));
+        final isPunchedIn =
+            await AttendanceManager.instance.checkAttendanceStatus(prefs: prefs);
         unawaited(GlobalKotRealtimeService.instance.connect());
 
         if (!mounted) return;
-        // Open Employee / Profile page directly after login
+        if (!isPunchedIn) {
+          Navigator.of(context).pushReplacement(
+            MaterialPageRoute(
+              builder: (context) => const IdleTimeoutWrapper(
+                child: EmployeePage(isLockedForAttendance: true),
+              ),
+            ),
+          );
+          return;
+        }
+
+        final navigationVisibility = await Future.wait<bool>([
+          HomeNavigationService.loadVisibilityForCurrentBranch(
+            prefs: prefs,
+            forceRefresh: true,
+          ),
+          HomeNavigationService.loadTableVisibilityForCurrentBranch(
+            prefs: prefs,
+            forceRefresh: true,
+            fallback: false,
+          ),
+        ]);
+        final showHomeNavigation = navigationVisibility[0];
+        if (!mounted) return;
         Navigator.of(context).pushReplacement(
           MaterialPageRoute(
-            builder: (context) =>
-                const IdleTimeoutWrapper(child: EmployeePage()),
+            builder: (context) => IdleTimeoutWrapper(
+              child: showHomeNavigation
+                  ? const HomePage()
+                  : const CategoriesPage(),
+            ),
           ),
         );
       } else {
@@ -1297,7 +1401,7 @@ class _LoginPageState extends State<LoginPage> {
                 .replaceAll(RegExp(r'\.?\s*Please provide a valid App Key\.?', caseSensitive: false), '')
                 .trim();
             if (dialogMessage.isEmpty) {
-              dialogMessage = 'Login is restricted to authorized Blackforest applications.';
+              dialogMessage = 'Login is restricted to authorized IFOODZ applications.';
             }
             showDialog(
               context: context,
@@ -1583,7 +1687,7 @@ class _LoginPageState extends State<LoginPage> {
                   const SizedBox(height: 20),
                   const Center(
                     child: Text(
-                      'BLACKFOREST CAKES',
+                      'IFOODZ',
                       style: TextStyle(
                         fontSize: 12,
                         fontWeight: FontWeight.bold,

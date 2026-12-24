@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart';
+import 'package:blackforest_app/safe_secure_storage.dart';
 import 'package:blackforest_app/app_http.dart' as http;
 import 'package:blackforest_app/category_popularity_service.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -19,6 +20,7 @@ import 'package:blackforest_app/table_customer_details_visibility_service.dart';
 import 'package:blackforest_app/widgets/product_rating_badge.dart';
 import 'package:blackforest_app/api_server_prefs.dart';
 import 'package:blackforest_app/api_config.dart';
+import 'package:blackforest_app/app_grid_settings.dart';
 import 'package:blackforest_app/geo_settings_manager.dart';
 
 class _CategoriesCacheEntry {
@@ -261,6 +263,7 @@ class _CategoriesPageState extends State<CategoriesPage> {
   @override
   void initState() {
     super.initState();
+    AppGridSettings.init();
     unawaited(_hydratePersistentCategoriesCache());
     _fetchCategories();
     _loadCategoryPopularity();
@@ -1298,16 +1301,12 @@ class _CategoriesPageState extends State<CategoriesPage> {
   }
 
   Widget _buildHomeCategoryGrid(List<dynamic> visibleCategories) {
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        final width = constraints.maxWidth;
-        final crossAxisCount = width > 960
-            ? 4
-            : width > 680
-            ? 3
-            : 2;
-        final spacing = width > 680 ? 16.0 : 14.0;
-        final aspectRatio = width > 680 ? 0.92 : 0.95;
+    return ValueListenableBuilder<int>(
+      valueListenable: AppGridSettings.billingColumnCount,
+      builder: (context, colCount, _) {
+        final crossAxisCount = (colCount == 3) ? 3 : 2;
+        final spacing = crossAxisCount == 3 ? 12.0 : 14.0;
+        final aspectRatio = crossAxisCount == 3 ? 0.85 : 0.95;
 
         return GridView.builder(
           padding: const EdgeInsets.fromLTRB(8, 6, 8, 18),
@@ -1611,7 +1610,7 @@ class _CategoriesPageState extends State<CategoriesPage> {
   Future<void> _fetchUserData(String token) async {
     try {
       final response = await http.get(
-        Uri.parse('https://app.theblackforestcakes.com/api/users/me?depth=0'),
+        Uri.parse('https://bfc.theblackforestcakes.com/api/users/me?depth=0'),
         headers: {'Authorization': 'Bearer $token'},
       );
       if (response.statusCode == 200) {
@@ -1750,7 +1749,7 @@ class _CategoriesPageState extends State<CategoriesPage> {
     try {
       final response = await http.get(
         Uri.parse(
-          'https://app.theblackforestcakes.com/api/branches/$branchId?depth=1',
+          'https://bfc.theblackforestcakes.com/api/branches/$branchId?depth=1',
         ),
         headers: {'Authorization': 'Bearer $token'},
       );
@@ -1881,7 +1880,7 @@ class _CategoriesPageState extends State<CategoriesPage> {
         try {
           final bRes = await http.get(
             Uri.parse(
-              'https://app.theblackforestcakes.com/api/branches/$branchId?depth=1',
+              'https://bfc.theblackforestcakes.com/api/branches/$branchId?depth=1',
             ),
             headers: {'Authorization': 'Bearer $token'},
           );
@@ -1921,7 +1920,7 @@ class _CategoriesPageState extends State<CategoriesPage> {
       if (uniqueCompanyIds.isEmpty) {
         final allBranchesResponse = await http.get(
           Uri.parse(
-            'https://app.theblackforestcakes.com/api/branches?limit=100&depth=1',
+            'https://bfc.theblackforestcakes.com/api/branches?limit=100&depth=1',
           ),
           headers: {'Authorization': 'Bearer $token'},
         );
@@ -2044,7 +2043,13 @@ class _CategoriesPageState extends State<CategoriesPage> {
         return;
       }
 
-      final token = prefs.getString('token');
+      var token = prefs.getString('token')?.trim();
+      if (token == null || token.isEmpty) {
+        token = (await const SafeSecureStorage().read(key: 'token'))?.trim();
+        if (token != null && token.isNotEmpty) {
+          await prefs.setString('token', token);
+        }
+      }
       _userRole ??= prefs.getString('role');
       _companyId ??= prefs.getString('company_id');
       final storedUserId = prefs.getString('user_id');
@@ -2052,7 +2057,7 @@ class _CategoriesPageState extends State<CategoriesPage> {
         await _loadFavoriteCategories(preferredUserId: storedUserId);
       }
 
-      if (token == null) {
+      if (token == null || token.isEmpty) {
         if (!mounted) return;
         setState(() {
           _errorMessage = 'No token found. Please login again.';
@@ -2332,7 +2337,7 @@ class _CategoriesPageState extends State<CategoriesPage> {
     for (final idChunk in _chunked<String>(ids, 60)) {
       final response = await http.get(
         Uri.parse(
-          'https://app.theblackforestcakes.com/api/categories?where[id][in]=${idChunk.join(',')}&depth=1&limit=${idChunk.length}',
+          'https://bfc.theblackforestcakes.com/api/categories?where[id][in]=${idChunk.join(',')}&depth=1&limit=${idChunk.length}',
         ),
         headers: {'Authorization': 'Bearer $token'},
       );
@@ -2386,7 +2391,7 @@ class _CategoriesPageState extends State<CategoriesPage> {
     try {
       final response = await http.get(
         Uri.parse(
-          'https://app.theblackforestcakes.com/api/widgets/billing-menu',
+          'https://bfc.theblackforestcakes.com/api/widgets/billing-menu',
         ).replace(
           queryParameters: <String, String>{
             'mode': 'categories',
@@ -2468,7 +2473,7 @@ class _CategoriesPageState extends State<CategoriesPage> {
     try {
       final response = await http.get(
         Uri.parse(
-          'https://app.theblackforestcakes.com/api/categories?$filterQuery&limit=100&depth=1',
+          'https://bfc.theblackforestcakes.com/api/categories?$filterQuery&limit=100&depth=1',
         ),
         headers: {'Authorization': 'Bearer $token'},
       );
@@ -2567,7 +2572,7 @@ class _CategoriesPageState extends State<CategoriesPage> {
 
     for (var page = 1; page <= maxPages; page++) {
       final url =
-          'https://app.theblackforestcakes.com/api/products?where[company][equals]=$companyId&limit=$pageSize&page=$page&depth=2';
+          'https://bfc.theblackforestcakes.com/api/products?where[company][equals]=$companyId&limit=$pageSize&page=$page&depth=2';
       final response = await http
           .get(Uri.parse(url), headers: {'Authorization': 'Bearer $token'})
           .timeout(const Duration(seconds: 18));
@@ -2602,7 +2607,7 @@ class _CategoriesPageState extends State<CategoriesPage> {
       final response = await (useBillingMenuApi
           ? http.get(
               Uri.parse(
-                'https://app.theblackforestcakes.com/api/widgets/billing-menu',
+                'https://bfc.theblackforestcakes.com/api/widgets/billing-menu',
               ).replace(
                 queryParameters: <String, String>{
                   'mode': 'products',
@@ -2615,7 +2620,7 @@ class _CategoriesPageState extends State<CategoriesPage> {
             )
           : http.get(
               Uri.parse(
-                'https://app.theblackforestcakes.com/api/products?where[category][equals]=$categoryId&limit=250&depth=2',
+                'https://bfc.theblackforestcakes.com/api/products?where[category][equals]=$categoryId&limit=250&depth=2',
               ),
               headers: {'Authorization': 'Bearer $token'},
             ));
@@ -2646,7 +2651,7 @@ class _CategoriesPageState extends State<CategoriesPage> {
       // Fetch product by UPC globally
       final response = await http.get(
         Uri.parse(
-          'https://app.theblackforestcakes.com/api/products?where[upc][equals]=$scanResult&limit=1&depth=2',
+          'https://bfc.theblackforestcakes.com/api/products?where[upc][equals]=$scanResult&limit=1&depth=2',
         ),
         headers: {'Authorization': 'Bearer $token'},
       );
@@ -2741,7 +2746,7 @@ class _CategoriesPageState extends State<CategoriesPage> {
 
       final encoded = Uri.encodeQueryComponent(query);
       final url =
-          'https://app.theblackforestcakes.com/api/products?where[name][like]=$encoded&limit=50&depth=2';
+          'https://bfc.theblackforestcakes.com/api/products?where[name][like]=$encoded&limit=50&depth=2';
       final res = await http.get(
         Uri.parse(url),
         headers: {'Authorization': 'Bearer $token'},
@@ -3273,17 +3278,17 @@ class _CategoriesPageState extends State<CategoriesPage> {
       );
     }
 
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        final width = constraints.maxWidth;
-        final crossAxisCount = (width > 600) ? 5 : 3;
+    return ValueListenableBuilder<int>(
+      valueListenable: AppGridSettings.billingColumnCount,
+      builder: (context, colCount, _) {
+        final crossAxisCount = (colCount == 3) ? 3 : 2;
         return GridView.builder(
           padding: const EdgeInsets.all(10),
           gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
             crossAxisCount: crossAxisCount,
             crossAxisSpacing: 10,
             mainAxisSpacing: 10,
-            childAspectRatio: 0.75,
+            childAspectRatio: crossAxisCount == 3 ? 0.75 : 0.85,
           ),
           itemCount: _externalSearchResults.length,
           itemBuilder: (_, i) {
@@ -3682,11 +3687,11 @@ class _CategoriesPageState extends State<CategoriesPage> {
                           : _buildBillingGoogleSearchList(context, cartProvider))
                       : RefreshIndicator(
                           onRefresh: () => _fetchCategories(forceRefresh: true),
-                          child: LayoutBuilder(
-                builder: (context, constraints) {
+                          child: ValueListenableBuilder<int>(
+                valueListenable: AppGridSettings.billingColumnCount,
+                builder: (context, colCount, _) {
                   final orderedCategories = _orderedCategories();
-                  final width = constraints.maxWidth;
-                  final crossAxisCount = (width > 600) ? 5 : 3;
+                  final crossAxisCount = (colCount == 3) ? 3 : 2;
                   final showBlockingLoader =
                       _isLoading && orderedCategories.isEmpty;
 
@@ -3796,7 +3801,9 @@ class _CategoriesPageState extends State<CategoriesPage> {
                                   crossAxisCount: crossAxisCount,
                                   crossAxisSpacing: 10,
                                   mainAxisSpacing: 10,
-                                  childAspectRatio: 0.75,
+                                  childAspectRatio: crossAxisCount == 3
+                                      ? 0.75
+                                      : 0.85,
                                 ),
                             delegate: SliverChildBuilderDelegate((
                               context,

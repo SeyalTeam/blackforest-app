@@ -6,7 +6,12 @@ import 'api_service.dart';
 
 class DailyTasksPage extends StatefulWidget {
   final String? attendanceId;
-  const DailyTasksPage({super.key, this.attendanceId});
+  final bool isMandatoryPunchOutGate;
+  const DailyTasksPage({
+    super.key,
+    this.attendanceId,
+    this.isMandatoryPunchOutGate = false,
+  });
 
   @override
   State<DailyTasksPage> createState() => _DailyTasksPageState();
@@ -816,6 +821,93 @@ class _DailyTasksPageState extends State<DailyTasksPage> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
+              if (widget.isMandatoryPunchOutGate) ...[
+                Container(
+                  width: double.infinity,
+                  margin: const EdgeInsets.only(bottom: 14),
+                  padding: const EdgeInsets.all(14),
+                  decoration: BoxDecoration(
+                    color: pendingCount > 0
+                        ? const Color(0xFFFFF7ED)
+                        : const Color(0xFFECFDF5),
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(
+                      color: pendingCount > 0
+                          ? const Color(0xFFFB923C)
+                          : const Color(0xFF34D399),
+                      width: 1.4,
+                    ),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Icon(
+                            pendingCount > 0
+                                ? Icons.assignment_late_rounded
+                                : Icons.check_circle_rounded,
+                            color: pendingCount > 0
+                                ? const Color(0xFFEA580C)
+                                : const Color(0xFF059669),
+                            size: 20,
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              pendingCount > 0
+                                  ? 'Tasks Required Before Punch Out'
+                                  : 'All Tasks Completed!',
+                              style: TextStyle(
+                                fontSize: 14,
+                                fontWeight: FontWeight.w800,
+                                color: pendingCount > 0
+                                    ? const Color(0xFF9A3412)
+                                    : const Color(0xFF065F46),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 6),
+                      Text(
+                        pendingCount > 0
+                            ? 'Complete all $pendingCount pending task(s) below, then return and tap Punch Out again to finish your work.'
+                            : 'You have answered all tasks. Return to your profile and tap Punch Out again to complete your duty.',
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w500,
+                          color: pendingCount > 0
+                              ? const Color(0xFF7C2D12)
+                              : const Color(0xFF047857),
+                        ),
+                      ),
+                      if (pendingCount == 0 && !_isLoading) ...[
+                        const SizedBox(height: 10),
+                        SizedBox(
+                          width: double.infinity,
+                          child: ElevatedButton.icon(
+                            onPressed: () => Navigator.pop(context, true),
+                            icon: const Icon(Icons.logout_rounded, size: 18),
+                            label: const Text(
+                              'Return & Tap Punch Out',
+                              style: TextStyle(fontWeight: FontWeight.w800),
+                            ),
+                            style: ElevatedButton.styleFrom(
+                              backgroundColor: const Color(0xFF059669),
+                              foregroundColor: Colors.white,
+                              padding: const EdgeInsets.symmetric(vertical: 11),
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(10),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+              ],
               // 1. DATE & SUMMARY CARD
               Container(
                 width: double.infinity,

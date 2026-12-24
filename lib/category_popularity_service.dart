@@ -161,7 +161,7 @@ class CategoryPopularityService {
           'page': currentPage.toString(),
         };
         final uri = Uri.parse(
-          'https://app.theblackforestcakes.com/api/billings',
+          'https://bfc.theblackforestcakes.com/api/billings',
         ).replace(queryParameters: pagedQuery);
 
         final response = await http.get(

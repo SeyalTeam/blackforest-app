@@ -23,7 +23,7 @@ export 'package:http/http.dart'
         Response,
         StreamedResponse;
 
-bool _isUnauthorized(int statusCode) => statusCode == 401 || statusCode == 403;
+bool _isUnauthorized(int statusCode) => statusCode == 401;
 
 const String envelopeHeaderName = 'x-bf-response-envelope';
 const String requestIdHeaderName = 'x-request-id';

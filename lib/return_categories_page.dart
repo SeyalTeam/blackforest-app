@@ -5,6 +5,7 @@ import 'package:provider/provider.dart';
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'package:blackforest_app/app_grid_settings.dart';
 import 'package:blackforest_app/common_scaffold.dart';
 import 'package:blackforest_app/api_config.dart';
 import 'package:blackforest_app/app_http.dart' as http;
@@ -29,6 +30,7 @@ class _ReturnCategoriesPageState extends State<ReturnCategoriesPage> {
   @override
   void initState() {
     super.initState();
+    AppGridSettings.init();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       Provider.of<InstockProvider>(context, listen: false).syncBranchId();
     });
@@ -322,9 +324,10 @@ class _ReturnCategoriesPageState extends State<ReturnCategoriesPage> {
               ? (!_searchShowAsGrid
                   ? _buildGoogleSearchList(context)
                   : _buildProductGrid(context))
-              : LayoutBuilder(
-                  builder: (context, constraints) {
-                    final crossAxisCount = constraints.maxWidth > 600 ? 5 : 3;
+              : ValueListenableBuilder<int>(
+                  valueListenable: AppGridSettings.returnOrderColumnCount,
+                  builder: (context, colCount, _) {
+                    final crossAxisCount = (colCount == 3) ? 3 : 2;
                     return GridView.builder(
                       padding: const EdgeInsets.all(10),
                       gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
@@ -788,17 +791,17 @@ class _ReturnCategoriesPageState extends State<ReturnCategoriesPage> {
 
     return Consumer<ReturnProvider>(
       builder: (context, returnProvider, _) {
-        return LayoutBuilder(
-          builder: (context, constraints) {
-            final width = constraints.maxWidth;
-            final crossAxisCount = (width > 600) ? 5 : 3;
+        return ValueListenableBuilder<int>(
+          valueListenable: AppGridSettings.returnOrderColumnCount,
+          builder: (context, colCount, _) {
+            final crossAxisCount = (colCount == 3) ? 3 : 2;
             return GridView.builder(
               padding: const EdgeInsets.all(10),
               gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
                 crossAxisCount: crossAxisCount,
                 crossAxisSpacing: 10,
                 mainAxisSpacing: 10,
-                childAspectRatio: 0.75,
+                childAspectRatio: crossAxisCount == 3 ? 0.75 : 0.85,
               ),
               itemCount: _externalSearchResults.length,
               itemBuilder: (_, i) {

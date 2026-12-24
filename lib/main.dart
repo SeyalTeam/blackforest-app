@@ -17,6 +17,7 @@ import 'package:blackforest_app/notification_service.dart';
 import 'package:blackforest_app/auth_session_manager.dart';
 import 'package:blackforest_app/session_prefs.dart';
 import 'package:blackforest_app/app_version.dart';
+import 'package:blackforest_app/app_grid_settings.dart';
 import 'package:flutter_foreground_task/flutter_foreground_task.dart';
 import 'package:screen_protector/screen_protector.dart';
 import 'package:blackforest_app/kot_auto_print_service.dart';
@@ -32,6 +33,7 @@ void main() async {
   await initializeService();
 
   await AppVersion.init(); // cache version before any HTTP requests
+  await AppGridSettings.init();
   await ensureApiHostRoutingReady();
 
   // Enable screenshot prevention and background data leakage protection
@@ -174,7 +176,10 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
     if (context != null) {
       if (!AttendanceManager.isPunchedIn) {
         Navigator.of(context).pushAndRemoveUntil(
-          MaterialPageRoute(builder: (context) => const EmployeePage()),
+          MaterialPageRoute(
+            builder: (context) =>
+                const EmployeePage(isLockedForAttendance: true),
+          ),
           (route) => false,
         );
         return;
@@ -232,7 +237,9 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
       prefs: prefs,
     );
     if (!isPunchedIn) {
-      return const IdleTimeoutWrapper(child: EmployeePage());
+      return const IdleTimeoutWrapper(
+        child: EmployeePage(isLockedForAttendance: true),
+      );
     }
 
     final branchId = (prefs.getString('branchId') ?? '').trim();

@@ -2,13 +2,13 @@ import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
-import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:http/http.dart' as http;
 import 'package:intl/intl.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'api_config.dart';
 import 'geofence_util.dart';
+import 'safe_secure_storage.dart';
 
 class AttendanceManager {
   static final AttendanceManager instance = AttendanceManager._internal();
@@ -27,6 +27,8 @@ class AttendanceManager {
   static bool _isExecuting = false;
   static DateTime? _lastActionTime;
   static int _consecutiveOutsideTicks = 0;
+  static DateTime? _firstOutsideDetectedAt;
+  static int _consecutiveInsideTicks = 0;
   static bool _hasActiveSessionCached = false;
   static DateTime? _lastServerFetchTime;
   static StreamSubscription<Position>? _positionStreamSubscription;
@@ -42,7 +44,7 @@ class AttendanceManager {
     try {
       final prefs = await SharedPreferences.getInstance();
       await prefs.setBool('is_punched_in', punchedIn);
-      const storage = FlutterSecureStorage();
+      const storage = SafeSecureStorage();
       if (punchedIn) {
         if (punchInTime != null && punchInTime.isNotEmpty) {
           await prefs.setString('activePunchIn', punchInTime);
@@ -90,7 +92,7 @@ class AttendanceManager {
     bool forceRefresh = false,
   }) async {
     final p = prefs ?? await SharedPreferences.getInstance();
-    const storage = FlutterSecureStorage();
+    const storage = SafeSecureStorage();
 
     // 1. Check local cache first
     String? cachedPunchIn = p.getString('activePunchIn');
@@ -195,17 +197,20 @@ class AttendanceManager {
     return localActive;
   }
 
-  /// Starts the app-wide movement-stream watcher for instant geofence exit detection.
+  /// Starts the app-wide movement-stream & periodic watcher for instant geofence detection.
   void startForegroundWatcher() {
     _foregroundTimer?.cancel();
-    _foregroundTimer = null;
-
-    debugPrint('AttendanceManager: Starting movement-stream attendance watcher...');
+    debugPrint('AttendanceManager: Starting foreground attendance watcher (stream + 20s tick)...');
     // Initial immediate check
     checkNow();
 
     // Start movement stream (triggers immediately when user moves 10 meters)
     startPositionStream(isBackground: false);
+
+    // Periodic fallback every 20 seconds
+    _foregroundTimer = Timer.periodic(const Duration(seconds: 20), (timer) {
+      checkAndProcessAttendance(isBackground: false);
+    });
   }
 
   /// Stops the foreground attendance watcher (e.g. on user logout).
@@ -216,6 +221,8 @@ class AttendanceManager {
     _positionStreamSubscription?.cancel();
     _positionStreamSubscription = null;
     _consecutiveOutsideTicks = 0;
+    _firstOutsideDetectedAt = null;
+    _consecutiveInsideTicks = 0;
   }
 
   /// Starts native movement stream with 10-meter distance filter for instant exit detection
@@ -259,7 +266,7 @@ class AttendanceManager {
     bool isBackground = false,
     Position? position,
   }) async {
-    const storage = FlutterSecureStorage();
+    const storage = SafeSecureStorage();
     if (_isExecuting) {
       debugPrint(
         'AttendanceManager: Check already in progress, skipping tick.',
@@ -283,34 +290,28 @@ class AttendanceManager {
         return;
       }
 
-      final lockedBranchId = prefs.getString('lockedBranchId') ??
-          (await storage.read(key: 'lockedBranchId')) ??
-          prefs.getString('userBranchId');
-      final lockedBranchName = prefs.getString('lockedBranchName') ??
-          (await storage.read(key: 'lockedBranchName')) ??
-          prefs.getString('userBranchName');
-
-      // 1. Check GPS position & Geofence (locked to assigned branch)
+      // 1. Check GPS position & Geofence across any active branch
       final geo = await GeofenceUtil.checkLocationAndGeofence(
         existingPosition: position,
-        targetBranchId: lockedBranchId,
-        targetBranchName: lockedBranchName,
       );
       final currentPos = geo.position;
 
-      if (currentPos == null) {
+      if (geo.hasError || currentPos == null) {
         debugPrint(
-          'AttendanceManager: Could not get GPS fix. Skipping attendance check.',
+          'AttendanceManager: Geofence error or no GPS fix (${geo.errorMessage}). Skipping without resetting ticks.',
         );
         return;
       }
 
       final isInside = geo.isInside;
+      final isOutside = geo.isOutside;
       final now = DateTime.now();
 
       // If user is safely inside branch and already has an active session, skip server query!
       if (isInside) {
         _consecutiveOutsideTicks = 0;
+        _firstOutsideDetectedAt = null;
+        _consecutiveInsideTicks++;
         final lastSync = _lastServerFetchTime;
         if (_hasActiveSessionCached &&
             lastSync != null &&
@@ -318,6 +319,8 @@ class AttendanceManager {
           // Still safely inside with active shift - no server query needed!
           return;
         }
+      } else {
+        _consecutiveInsideTicks = 0;
       }
 
       // 2. Fetch today's attendance document for this user
@@ -461,26 +464,86 @@ class AttendanceManager {
         ),
       );
 
+      final bool hasSessionToday = rawActivities.any(
+        (a) => a is Map && a['type'] == 'session',
+      );
+
       debugPrint(
-        'AttendanceManager tick: [bg=$isBackground] isInside=$isInside, hasActive=${activeSession != null}, hasPhoto=$activePhotoFound, lastPunchOut=$latestPunchOutType',
+        'AttendanceManager tick: [bg=$isBackground] isInside=$isInside, isOutside=$isOutside (acc=${currentPos.accuracy.toStringAsFixed(1)}m, dist=${geo.distance?.toStringAsFixed(1)}m), hasActive=${activeSession != null}, hasSessionToday=$hasSessionToday, hasPhoto=$activePhotoFound, lastPunchOut=$latestPunchOutType',
       );
 
       // ── 5. AUTO PUNCH OUT EVALUATION ──────────────────────────────────────
       if (activeSession != null) {
         final isApiError = geo.errorMessage != null && geo.errorMessage!.contains('API error');
-        // Require trustworthy accuracy (< 45m) to avoid false exits from indoor drift
-        final bool isAccurateFix = currentPos.accuracy <= 45.0;
 
-        if (!isInside && !isApiError && isAccurateFix) {
+        if (isOutside && !isInside && !isApiError) {
+          // Minimum Session Duration Guard (120 seconds):
+          // Never auto-punch-out immediately after punching in (unless extreme >500m excursion)
+          final punchInStr = activeSession['punchIn']?.toString() ?? '';
+          final punchInTime = DateTime.tryParse(punchInStr)?.toLocal();
+          if (punchInTime != null) {
+            final sessionAgeSecs = now.difference(punchInTime).inSeconds;
+            if (sessionAgeSecs < 120 && (geo.distance != null && geo.distance! < 500.0)) {
+              debugPrint(
+                'AttendanceManager: Ignoring exit tick (session too young: ${sessionAgeSecs}s < 120s, dist=${geo.distance?.toStringAsFixed(1)}m).',
+              );
+              _consecutiveOutsideTicks = 0;
+              _firstOutsideDetectedAt = null;
+              return;
+            }
+          }
+
+          // Global Action Cooldown (90 seconds)
+          if (_lastActionTime != null &&
+              now.difference(_lastActionTime!).inSeconds < 90) {
+            debugPrint(
+              'AttendanceManager: Auto punch-out blocked by 90s global cooldown.',
+            );
+            return;
+          }
+
+          _firstOutsideDetectedAt ??= now;
           _consecutiveOutsideTicks++;
+          final outsideSecs = now.difference(_firstOutsideDetectedAt!).inSeconds;
+          debugPrint(
+            'AttendanceManager: Confirmed outside reading $_consecutiveOutsideTicks / 3 (${outsideSecs}s continuous outside)',
+          );
 
-          // Multi-tick exit detection: requires 2 confirmed consecutive outside readings
-          const int requiredTicks = 2;
-          if (_consecutiveOutsideTicks >= requiredTicks) {
+          // Multi-tick + continuous duration exit detection:
+          // Requires at least 3 consecutive outside readings AND 2 full minutes continuous outside
+          // so brief indoor GPS drift/stream bursts never trigger false punch-out.
+          const int requiredTicks = 3;
+          const int minContinuousOutsideSecs = 120;
+          if (_consecutiveOutsideTicks >= requiredTicks &&
+              outsideSecs >= minContinuousOutsideSecs) {
+            // Fresh high-accuracy GPS double-verification before committing punch-out
+            final verifyGeo = await GeofenceUtil.checkLocationAndGeofence(
+              forceRefresh: true,
+              highAccuracyOnly: true,
+            );
+
+            if (verifyGeo.isInside) {
+              debugPrint(
+                'AttendanceManager: High-accuracy re-verify showed employee INSIDE branch — aborting auto punch-out.',
+              );
+              _consecutiveOutsideTicks = 0;
+              _firstOutsideDetectedAt = null;
+              _consecutiveInsideTicks = 1;
+              return;
+            }
+
+            if (verifyGeo.hasError || !verifyGeo.isOutside) {
+              debugPrint(
+                'AttendanceManager: High-accuracy re-verify inconclusive (acc=${verifyGeo.accuracy?.toStringAsFixed(1)}m, err=${verifyGeo.errorMessage}) — holding off auto punch-out.',
+              );
+              return;
+            }
+
+            _lastActionTime = now;
+
             // Punch out
-            final punchInStr = activeSession['punchIn']?.toString() ?? '';
-            final punchInTime = DateTime.tryParse(punchInStr)?.toLocal() ?? now;
-            final durationSecs = now.difference(punchInTime).inSeconds;
+            final resolvedPunchIn = punchInTime ?? now;
+            final durationSecs = now.difference(resolvedPunchIn).inSeconds;
 
             activeSession['punchOut'] = now.toUtc().toIso8601String();
             activeSession['status'] = 'closed';
@@ -504,6 +567,8 @@ class AttendanceManager {
               debugPrint('AttendanceManager: Auto punch-out SUCCESS!');
               await storage.write(key: 'lastPunchOutType', value: 'auto');
               _consecutiveOutsideTicks = 0;
+              _firstOutsideDetectedAt = null;
+              _consecutiveInsideTicks = 0;
               _hasActiveSessionCached = false;
               unawaited(setPunchedInState(false));
 
@@ -529,23 +594,31 @@ class AttendanceManager {
             }
           }
         } else if (isInside) {
-          // Inside branch
+          // Inside branch — cancel any exit streak
           _consecutiveOutsideTicks = 0;
+          _firstOutsideDetectedAt = null;
         }
       }
       // ── 6. AUTO PUNCH IN EVALUATION ───────────────────────────────────────
       else {
         _consecutiveOutsideTicks = 0;
-        // User rule: Auto punch-in only proceeds IF previous session ended via AUTO punch-out
-        // AND it's NOT the first punch of the day (docId != null)
-        final shouldAutoPunchIn = latestPunchOutType == 'auto' && docId != null;
+        _firstOutsideDetectedAt = null;
+        // Auto punch-in only proceeds IF previous session today ended via AUTO punch-out
+        // (never auto punch-in if employee manually punched out or hasn't punched in today)
+        final shouldAutoPunchIn =
+            hasSessionToday && latestPunchOutType == 'auto' && docId != null;
 
         if (shouldAutoPunchIn && isInside) {
-          // Debounce to prevent rapid re-triggering
+          debugPrint('AttendanceManager: Confirmed inside reading $_consecutiveInsideTicks / 2');
+          if (_consecutiveInsideTicks < 2) {
+            return;
+          }
+
+          // Global Action Cooldown (90 seconds) to prevent rapid ping-ponging
           if (_lastActionTime != null &&
-              now.difference(_lastActionTime!).inSeconds < 25) {
+              now.difference(_lastActionTime!).inSeconds < 90) {
             debugPrint(
-              'AttendanceManager: Auto punch-in debounced (recently executed).',
+              'AttendanceManager: Auto punch-in debounced by 90s cooldown.',
             );
             return;
           }
@@ -577,6 +650,8 @@ class AttendanceManager {
           if (patchRes.statusCode == 200) {
             debugPrint('AttendanceManager: Auto punch-in SUCCESS (patched)!');
             _hasActiveSessionCached = true;
+            _consecutiveInsideTicks = 0;
+            _consecutiveOutsideTicks = 0;
             unawaited(setPunchedInState(true, punchInTime: now.toIso8601String()));
             await storage.delete(key: 'lastPunchOutType');
 
