@@ -465,10 +465,10 @@ class _RankCardPageState extends State<RankCardPage> {
           'id': 'rule-waiter-return-orders',
           'title': '↩️ Return Order Value Deduction',
           'category': 'return_orders',
-          'maxMarks': 100,
-          'score': 96,
-          'ratingLabel': '🟢 Minimal Returns (≤2%)',
-          'summary': '2% return deduction (-2 pts)',
+          'maxMarks': 0,
+          'score': 0,
+          'ratingLabel': '✅ No Returns (0 Deduction)',
+          'summary': '₹0 returned (0 deduction)',
         },
         {
           'id': 'rule-waiter-reviews',
@@ -528,12 +528,12 @@ class _RankCardPageState extends State<RankCardPage> {
         },
         {
           'id': 'rule-reviews',
-          'title': '💬 Customer Product Reviews (Positive/Negative)',
+          'title': '💬 Customer Product Reviews',
           'category': 'reviews',
           'maxMarks': 100,
-          'score': 94,
+          'score': 90,
           'ratingLabel': '🌟 Guest Delight (Positive)',
-          'summary': '${isToday ? '4' : isWeek ? '18' : '64'} positive / 1 negative',
+          'summary': '${isToday ? '4' : isWeek ? '12' : '25'} positive / 1 negative',
         },
       ],
       if (isChefRole && _isStock) ...[
@@ -597,10 +597,10 @@ class _RankCardPageState extends State<RankCardPage> {
           'id': 'rule-return-orders',
           'title': '↩️ Return Order Value Deduction',
           'category': 'return_orders',
-          'maxMarks': 100,
-          'score': 96,
-          'ratingLabel': '🟢 Minimal Returns (≤2%)',
-          'summary': '4% return deduction (-4 pts)',
+          'maxMarks': 0,
+          'score': 0,
+          'ratingLabel': '✅ No Returns (0 Deduction)',
+          'summary': '₹0 returned (0 deduction)',
         },
       ],
     ];
@@ -1530,8 +1530,12 @@ class _RankCardPageState extends State<RankCardPage> {
   Widget _buildSubjectWiseScoreSection() {
     final subjects = _getSubjectWiseList();
     if (subjects.isEmpty) return const SizedBox.shrink();
-    final totalMarks = subjects.fold<int>(0, (sum, s) => sum + (s['score'] as int));
-    final totalMax = subjects.fold<int>(0, (sum, s) => sum + (s['maxMarks'] as int));
+    final rawTotal = subjects.fold<int>(0, (sum, s) => sum + (s['score'] as int));
+    final totalMarks = rawTotal < 0 ? 0 : rawTotal;
+    final totalMax = subjects.fold<int>(
+      0,
+      (sum, s) => sum + ((s['category'] == 'return_orders') ? 0 : (s['maxMarks'] as int)),
+    );
     final displayedSubjects = _showAllSubjects ? subjects : subjects.take(5).toList();
 
     return Container(
@@ -1603,6 +1607,7 @@ class _RankCardPageState extends State<RankCardPage> {
               final item = displayedSubjects[idx];
               final score = item['score'] as int;
               final maxMarks = item['maxMarks'] as int;
+              final isReturnDeduction = item['category'] == 'return_orders';
               final color = item['color'] as Color;
               final summary = (item['summary'] ?? '').toString();
 
@@ -1635,7 +1640,9 @@ class _RankCardPageState extends State<RankCardPage> {
                         child: ClipRRect(
                           borderRadius: BorderRadius.circular(4),
                           child: LinearProgressIndicator(
-                            value: (score / maxMarks).clamp(0.0, 1.0),
+                            value: isReturnDeduction
+                                ? (score.abs() / 100.0).clamp(0.0, 1.0)
+                                : (maxMarks > 0 ? (score / maxMarks).clamp(0.0, 1.0) : 0.0),
                             minHeight: 6.5,
                             backgroundColor: const Color(0xFFF1F5F9),
                             valueColor: AlwaysStoppedAnimation<Color>(color),
@@ -1644,7 +1651,7 @@ class _RankCardPageState extends State<RankCardPage> {
                       ),
                       const SizedBox(width: 14),
                       Text(
-                        '$score/$maxMarks',
+                        isReturnDeduction ? (score < 0 ? '$score pts' : '0 pts') : '$score/$maxMarks',
                         style: const TextStyle(
                           fontSize: 13,
                           fontWeight: FontWeight.w800,
@@ -1731,6 +1738,13 @@ class _RankCardPageState extends State<RankCardPage> {
         cleanTitle = 'Stock Value';
       } else if (cat == 'chef_stock_qty') {
         cleanTitle = 'Stock Volume';
+      } else if (cat == 'reviews') {
+        cleanTitle = cleanTitle
+            .replaceAll(
+              RegExp(r'\s*\(Positive\s*[\/vs]+\s*Negative\)', caseSensitive: false),
+              '',
+            )
+            .trim();
       }
       final score = ((map['score'] as num?) ?? 0).round();
       final maxMarks = ((map['maxMarks'] as num?) ?? 100).round();
@@ -1742,9 +1756,12 @@ class _RankCardPageState extends State<RankCardPage> {
           .trim();
       return {
         'title': cleanTitle.isNotEmpty ? cleanTitle : rawTitle,
+        'category': cat,
         'score': score,
-        'maxMarks': maxMarks,
-        'color': getBarColor(percent),
+        'maxMarks': cat == 'return_orders' ? 0 : maxMarks,
+        'color': cat == 'return_orders'
+            ? (score < 0 ? const Color(0xFFEF4444) : const Color(0xFF22C55E))
+            : getBarColor(percent),
         'summary': summaryText,
       };
     }).toList();
