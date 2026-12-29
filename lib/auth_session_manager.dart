@@ -11,6 +11,7 @@ import 'package:blackforest_app/session_prefs.dart';
 import 'package:blackforest_app/app_update_required_page.dart';
 import 'package:blackforest_app/app_version.dart';
 import 'package:blackforest_app/geofence_util.dart';
+import 'package:blackforest_app/global_kot_realtime_service.dart';
 import 'package:blackforest_app/safe_secure_storage.dart';
 
 class AuthSessionManager {
@@ -218,6 +219,7 @@ class AuthSessionManager {
           ? message!.trim()
           : defaultSessionExpiredMessage;
       stopHeartbeat();
+      unawaited(GlobalKotRealtimeService.instance.disconnect());
       final prefs = await SharedPreferences.getInstance();
       await clearSessionPreservingFavorites(prefs);
       try {

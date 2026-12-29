@@ -50,6 +50,7 @@ class _IdleTimeoutWrapperState extends State<IdleTimeoutWrapper>
   }
 
   Future<void> _logout() async {
+    unawaited(GlobalKotRealtimeService.instance.disconnect());
     if (mounted) {
       try {
         await Provider.of<CartProvider>(
@@ -889,6 +890,15 @@ class _LoginPageState extends State<LoginPage> {
     }
 
     try {
+      await GlobalKotRealtimeService.instance.disconnect();
+      final prefsForDevice = await SharedPreferences.getInstance();
+      var deviceId = (prefsForDevice.getString('deviceId') ?? '').trim();
+      if (deviceId.isEmpty) {
+        deviceId =
+            'bf_${DateTime.now().millisecondsSinceEpoch}_${Object().hashCode}';
+        await prefsForDevice.setString('deviceId', deviceId);
+      }
+
       final rawInput = _usernameController.text.trim();
       final emailToUse =
           rawInput.contains('@') ? rawInput : '$rawInput@bf.com';
@@ -898,6 +908,7 @@ class _LoginPageState extends State<LoginPage> {
 
       final headers = {
         'Content-Type': 'application/json',
+        'x-device-id': deviceId,
         'x-private-ip': _privateIp ?? '',
         'x-branch-pin': branchPin,
         'x-branch-code': branchPin,

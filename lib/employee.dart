@@ -102,6 +102,7 @@ class _EmployeePageState extends State<EmployeePage> {
   String? _dayType; // 'full_day' | 'half_day' | null
   String? _loginBranchName;
   bool _isFetchingInitialAttendance = true;
+  int _attendanceFetchSeq = 0;
   bool _loadingTasks = false;
   List<Map<String, dynamic>> _dailyTasks = [];
   final Set<String> _togglingTaskIds = {};
@@ -174,6 +175,7 @@ class _EmployeePageState extends State<EmployeePage> {
       final cachedHasPhotoStr = await _storage.read(key: 'activeSessionHasPhoto');
       final cachedPunchIn = await _storage.read(key: 'activePunchIn');
       final cachedPastSecsStr = await _storage.read(key: 'pastWorkSeconds');
+      final cachedWorkDateStr = await _storage.read(key: 'activeWorkDate');
       final cachedBreakSecsStr = await _storage.read(key: 'totalBreakSeconds');
       final cachedShiftSecsStr = await _storage.read(key: 'shiftDurationSeconds');
       final cachedShiftSecs = int.tryParse(cachedShiftSecsStr ?? '') ??
@@ -184,12 +186,17 @@ class _EmployeePageState extends State<EmployeePage> {
       Duration initialBreakDuration = Duration.zero;
       bool hasCachedActive = false;
 
-      if (cachedPunchIn != null && cachedPunchIn.isNotEmpty) {
+      final todayDateStr = DateFormat('yyyy-MM-dd').format(DateTime.now());
+      final isCacheFromToday = cachedWorkDateStr == todayDateStr;
+
+      if (cachedPunchIn != null &&
+          cachedPunchIn.isNotEmpty &&
+          isCacheFromToday) {
         final activeStart = DateTime.tryParse(cachedPunchIn)?.toLocal();
         if (activeStart != null) {
           final now = DateTime.now();
           final localMidnight = DateTime(now.year, now.month, now.day);
-          if (activeStart.isAfter(localMidnight)) {
+          if (!activeStart.isBefore(localMidnight)) {
             final pastWorkSecs = int.tryParse(cachedPastSecsStr ?? '0') ?? 0;
             final pastWork = Duration(seconds: pastWorkSecs);
             initialWorkDuration = pastWork + DateTime.now().difference(activeStart);
@@ -207,7 +214,7 @@ class _EmployeePageState extends State<EmployeePage> {
         }
       }
 
-      if (cachedBreakSecsStr != null) {
+      if (cachedBreakSecsStr != null && isCacheFromToday) {
         final breakSecs = int.tryParse(cachedBreakSecsStr) ?? 0;
         if (breakSecs > 0) {
           initialBreakDuration = Duration(seconds: breakSecs);
@@ -356,20 +363,16 @@ class _EmployeePageState extends State<EmployeePage> {
         }
 
         final prefs = await SharedPreferences.getInstance();
-        final lockedBranch = prefs.getString('lockedBranchName') ??
-            (await _storage.read(key: 'lockedBranchName'));
-        final isLocked = (prefs.getBool('isBranchLocked') ?? false) ||
-            (lockedBranch != null && lockedBranch.isNotEmpty);
-
         final currentGps = _gpsBranchName ?? prefs.getString('lastGpsBranchName');
         final currentStoredBranch = _branchName ?? prefs.getString('branchName') ?? (await _storage.read(key: 'userBranchName'));
-        final activeBranchName = isLocked
-            ? (lockedBranch ?? currentStoredBranch ?? bName)
-            : ((currentGps != null && currentGps.isNotEmpty)
+        final activeBranchName =
+            (currentGps != null && currentGps.isNotEmpty)
                 ? currentGps
-                : ((currentStoredBranch != null && currentStoredBranch.isNotEmpty)
-                    ? currentStoredBranch
-                    : bName));
+                : (_loginBranchName != null && _loginBranchName!.isNotEmpty)
+                    ? _loginBranchName
+                    : ((currentStoredBranch != null && currentStoredBranch.isNotEmpty)
+                        ? currentStoredBranch
+                        : bName);
 
         String? kName;
         String? kId;
@@ -470,7 +473,10 @@ class _EmployeePageState extends State<EmployeePage> {
         if (empDocId != null && empDocId.isNotEmpty) {
           await _storage.write(key: 'employeeDocId', value: empDocId);
         }
-        if (!isLocked && activeBranchName != null && activeBranchName.isNotEmpty) {
+        if (_gpsBranchName == null &&
+            _loginBranchName == null &&
+            activeBranchName != null &&
+            activeBranchName.isNotEmpty) {
           await _storage.write(key: 'userBranchName', value: activeBranchName);
           await prefs.setString('userBranchName', activeBranchName);
           await prefs.setString('branchName', activeBranchName);
@@ -594,8 +600,8 @@ class _EmployeePageState extends State<EmployeePage> {
   }
 
   String _getRoleAndBranchSubtitle() {
+    final branch = (_effectiveBranch() ?? '').trim();
     if (_employeeRole == 'manager' && _managerCompanyNames.isNotEmpty) {
-      final branch = _loginBranchName ?? _branchName ?? '';
       return branch.isNotEmpty
           ? '${_managerCompanyNames.join(' • ')} • $branch'
           : _managerCompanyNames.join(' • ');
@@ -603,7 +609,6 @@ class _EmployeePageState extends State<EmployeePage> {
     final roleStr = _employeeRole != null && _employeeRole!.isNotEmpty
         ? _employeeRole![0].toUpperCase() + _employeeRole!.substring(1)
         : 'Staff';
-    final branch = _loginBranchName ?? _branchName ?? '';
     final roleLower = _employeeRole?.toLowerCase() ?? '';
     if ((roleLower == 'chef' || roleLower == 'kitchen') &&
         _kitchenName != null &&
@@ -618,6 +623,7 @@ class _EmployeePageState extends State<EmployeePage> {
   }
 
   Future<void> _fetchAttendance() async {
+    final fetchSeq = ++_attendanceFetchSeq;
     final token = await _readTokenWithPrefsFallback();
     final userId = await _readUserIdWithPrefsFallback();
 
@@ -641,7 +647,7 @@ class _EmployeePageState extends State<EmployeePage> {
         headers: token.isNotEmpty ? {'Authorization': 'Bearer $token'} : {},
       );
 
-      if (response.statusCode != 200) {
+      if (response.statusCode != 200 || fetchSeq != _attendanceFetchSeq) {
         if (mounted) setState(() => _isFetchingInitialAttendance = false);
         return;
       }
@@ -649,7 +655,7 @@ class _EmployeePageState extends State<EmployeePage> {
       final data = jsonDecode(response.body);
       final docs =
           (data is Map<String, dynamic> ? data['docs'] : null) as List?;
-      if (docs == null) {
+      if (docs == null || fetchSeq != _attendanceFetchSeq) {
         if (mounted) setState(() => _isFetchingInitialAttendance = false);
         return;
       }
@@ -662,11 +668,11 @@ class _EmployeePageState extends State<EmployeePage> {
       DateTime? activeSessionPunchIn;
       String? latestPunchOutType;
       DateTime? latestPunchOutTime;
+      final queryDateStr = DateFormat('yyyy-MM-dd').format(localMidnight);
 
       if (docs.isNotEmpty && docs.first is Map<String, dynamic>) {
         final firstDoc = docs.first as Map<String, dynamic>;
         final docDateStr = firstDoc['dateString']?.toString() ?? '';
-        final queryDateStr = localMidnight.toIso8601String().split('T')[0];
 
         if (docDateStr == queryDateStr ||
             (firstDoc['date']?.toString().startsWith(queryDateStr) == true)) {
@@ -696,38 +702,30 @@ class _EmployeePageState extends State<EmployeePage> {
           }
           
           final prefs = await SharedPreferences.getInstance();
-          final lockedName = prefs.getString('lockedBranchName') ?? (await _storage.read(key: 'lockedBranchName'));
-          final isLocked = (prefs.getBool('isBranchLocked') ?? false) || (lockedName != null && lockedName.isNotEmpty);
+          final loginBranchData = firstDoc['loginBranch'];
+          if (loginBranchData is Map<String, dynamic>) {
+            final docBranchName = loginBranchData['name']?.toString();
+            final docBranchId = loginBranchData['id']?.toString() ?? loginBranchData['_id']?.toString();
 
-          if (isLocked && lockedName != null && lockedName.isNotEmpty) {
-            _loginBranchName = lockedName;
-            _branchName = lockedName;
+            final currentPhysicalBranch = _gpsBranchName;
+            if (currentPhysicalBranch != null && currentPhysicalBranch.isNotEmpty) {
+              _loginBranchName = currentPhysicalBranch;
+              _branchName = currentPhysicalBranch;
+            } else if (docBranchName != null && docBranchName.isNotEmpty) {
+              _loginBranchName = docBranchName;
+              _branchName = docBranchName;
+              if (docBranchId != null) {
+                await prefs.setString('branchId', docBranchId);
+                await prefs.setString('userBranchName', docBranchName);
+                await _storage.write(key: 'userBranchName', value: docBranchName);
+              }
+            }
           } else {
-            final loginBranchData = firstDoc['loginBranch'];
-            if (loginBranchData is Map<String, dynamic>) {
-              final docBranchName = loginBranchData['name']?.toString();
-              final docBranchId = loginBranchData['id']?.toString() ?? loginBranchData['_id']?.toString();
-
-              final currentPhysicalBranch = _gpsBranchName;
-              if (currentPhysicalBranch != null && currentPhysicalBranch.isNotEmpty) {
-                _loginBranchName = currentPhysicalBranch;
-                _branchName = currentPhysicalBranch;
-              } else if (docBranchName != null && docBranchName.isNotEmpty) {
-                _loginBranchName = docBranchName;
-                _branchName = docBranchName;
-                if (docBranchId != null) {
-                  await prefs.setString('branchId', docBranchId);
-                  await prefs.setString('userBranchName', docBranchName);
-                  await _storage.write(key: 'userBranchName', value: docBranchName);
-                }
-              }
+            if (_gpsBranchName != null && _gpsBranchName!.isNotEmpty) {
+              _loginBranchName = _gpsBranchName;
+              _branchName = _gpsBranchName;
             } else {
-              if (_gpsBranchName != null && _gpsBranchName!.isNotEmpty) {
-                _loginBranchName = _gpsBranchName;
-                _branchName = _gpsBranchName;
-              } else {
-                _loginBranchName = null;
-              }
+              _loginBranchName = null;
             }
           }
         } else {
@@ -753,9 +751,11 @@ class _EmployeePageState extends State<EmployeePage> {
       }
 
       for (final dynamic doc in docs) {
-        final activities =
-            (doc is Map<String, dynamic> ? doc['activities'] : null) as List?;
-        if (activities == null) continue;
+        final docMap = doc is Map<String, dynamic> ? doc : null;
+        final docDateStr = docMap?['dateString']?.toString() ?? '';
+        final docDateIso = docMap?['date']?.toString() ?? '';
+        final isTodayDoc = docDateStr == queryDateStr || docDateIso.startsWith(queryDateStr);
+        final activities = (docMap?['activities'] as List?) ?? const [];
 
         for (final dynamic rawActivity in activities) {
           if (rawActivity is! Map<String, dynamic>) continue;
@@ -853,17 +853,15 @@ class _EmployeePageState extends State<EmployeePage> {
             }
 
             // ── Only count today's sessions toward the work timer ─────────
-            if (punchOut != null) {
+            final isToday = isTodayDoc && !punchIn.isBefore(localMidnight);
+
+            if (isToday && punchOut != null) {
               if (latestPunchOutTime == null ||
                   punchOut.isAfter(latestPunchOutTime)) {
                 latestPunchOutTime = punchOut;
                 latestPunchOutType = rawActivity['punchOutType']?.toString();
               }
             }
-
-            final isToday =
-                punchIn.isAfter(localMidnight) ||
-                (punchOut != null && punchOut.isAfter(localMidnight));
 
             final duration = punchOut != null
                 ? Duration(
@@ -878,7 +876,7 @@ class _EmployeePageState extends State<EmployeePage> {
             }
 
             // Add break card before this session if breakDurationSeconds is stored
-            if (breakDurationSeconds > 0 && punchIn.isAfter(localMidnight)) {
+            if (isToday && breakDurationSeconds > 0) {
               final breakDur = Duration(seconds: breakDurationSeconds);
               totalBreak += breakDur;
               allActivities.add({
@@ -907,29 +905,16 @@ class _EmployeePageState extends State<EmployeePage> {
               });
             }
 
-            if (status == 'active') {
-              // Normal active session for today — start the live ticker
+            if (isToday && status == 'active') {
               activeSessionFound = true;
               final capturedImg = rawActivity['capturedImage'];
               activePhotoFound =
                   capturedImg != null &&
                   capturedImg.toString().trim().isNotEmpty;
-              final activeStart = punchIn;
               activeSessionPunchIn = punchIn;
-              final pastWork =
-                  totalWork - DateTime.now().difference(activeStart);
-              _storage.write(key: 'activePunchIn', value: activeStart.toIso8601String());
-              _storage.write(key: 'pastWorkSeconds', value: pastWork.inSeconds.toString());
-              _timer?.cancel();
-              _timer = Timer.periodic(const Duration(seconds: 1), (_) {
-                if (!mounted) return;
-                setState(() {
-                  _workDuration =
-                      pastWork + DateTime.now().difference(activeStart);
-                });
-              });
             }
           } else if (type == 'break') {
+            if (!isTodayDoc || punchIn.isBefore(localMidnight)) continue;
             final duration = punchOut != null
                 ? Duration(
                     seconds: durationSeconds > 0
@@ -940,25 +925,42 @@ class _EmployeePageState extends State<EmployeePage> {
 
             totalBreak += duration;
 
-            if (punchIn.isAfter(localMidnight)) {
-              allActivities.add({
-                'type': 'break',
-                'title': duration.inMinutes > 0
-                    ? '${duration.inMinutes} Min Break'
-                    : '${duration.inSeconds} Sec Break',
-                'color': const Color(0xFFFFE0B2),
-                'textColor': Colors.orange[900],
-                'startTime': punchIn,
-              });
-            }
+            allActivities.add({
+              'type': 'break',
+              'title': duration.inMinutes > 0
+                  ? '${duration.inMinutes} Min Break'
+                  : '${duration.inSeconds} Sec Break',
+              'color': const Color(0xFFFFE0B2),
+              'textColor': Colors.orange[900],
+              'startTime': punchIn,
+            });
           }
         }
       }
 
-      if (!activeSessionFound) {
+      if (fetchSeq != _attendanceFetchSeq) return;
+
+      if (activeSessionFound && activeSessionPunchIn != null) {
+        final activeStart = activeSessionPunchIn;
+        final elapsedActive = DateTime.now().difference(activeStart);
+        final pastWork = totalWork > elapsedActive
+            ? totalWork - elapsedActive
+            : Duration.zero;
+        await _storage.write(key: 'activePunchIn', value: activeStart.toIso8601String());
+        await _storage.write(key: 'pastWorkSeconds', value: pastWork.inSeconds.toString());
+        await _storage.write(key: 'activeWorkDate', value: queryDateStr);
+        _timer?.cancel();
+        _timer = Timer.periodic(const Duration(seconds: 1), (_) {
+          if (!mounted) return;
+          setState(() {
+            _workDuration = pastWork + DateTime.now().difference(activeStart);
+          });
+        });
+      } else {
         _timer?.cancel();
         await _storage.delete(key: 'activePunchIn');
         await _storage.delete(key: 'pastWorkSeconds');
+        await _storage.write(key: 'activeWorkDate', value: queryDateStr);
       }
       await _storage.write(key: 'totalBreakSeconds', value: totalBreak.inSeconds.toString());
       await _storage.write(key: 'activeSessionHasPhoto', value: activePhotoFound.toString());
@@ -1886,7 +1888,7 @@ class _EmployeePageState extends State<EmployeePage> {
       _isProcessingPunch = true;
     });
 
-    // Enforce completion of all pending non-random daily tasks before manual punch out
+    // Enforce completion of all pending non-random "before_punch_out" tasks before manual punch out
     try {
       final tasksRes = await ApiService.instance.fetchMyDailyTasks();
       if (tasksRes['success'] == true && tasksRes['tasks'] is List) {
@@ -1895,15 +1897,19 @@ class _EmployeePageState extends State<EmployeePage> {
             (e) => Map<String, dynamic>.from(e as Map),
           ),
         );
-        final nonRandomTasks = rawTasks
+        final punchOutTasks = rawTasks
             .where(
               (t) =>
                   (t['frequency']?.toString() ?? '').toLowerCase().trim() !=
-                  'random',
+                      'random' &&
+                  (t['taskTiming']?.toString() ?? 'after_punch_in')
+                          .toLowerCase()
+                          .trim() ==
+                      'before_punch_out',
             )
             .toList();
 
-        final pendingTasks = nonRandomTasks.where((t) {
+        final pendingTasks = punchOutTasks.where((t) {
           final status = t['status']?.toString().toLowerCase().trim();
           final hasStatus = status != null && status.isNotEmpty;
           final completedFlag = t['completed'] == true;
@@ -1918,7 +1924,7 @@ class _EmployeePageState extends State<EmployeePage> {
             ScaffoldMessenger.of(context).showSnackBar(
               SnackBar(
                 content: Text(
-                  'You have ${pendingTasks.length} pending task(s)! Complete them first, then tap Punch Out again.',
+                  'You have ${pendingTasks.length} punch-out task(s)! Complete them first, then tap Punch Out again.',
                 ),
                 backgroundColor: const Color(0xFFEA580C),
                 duration: const Duration(seconds: 4),
@@ -1927,9 +1933,10 @@ class _EmployeePageState extends State<EmployeePage> {
             await Navigator.push(
               context,
               MaterialPageRoute(
-                builder: (context) => DailyTasksPage(
+                builder: (context) => BeforePunchOutTasksPage(
+                  employeeName: _employeeName ?? 'Team Member',
+                  employeeRole: _employeeRole ?? '',
                   attendanceId: _attendanceDocId,
-                  isMandatoryPunchOutGate: true,
                 ),
               ),
             );

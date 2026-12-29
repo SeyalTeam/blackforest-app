@@ -33,7 +33,10 @@ class _QrProductsPageState extends State<QrProductsPage>
   String? _token;
   String? _companyId;
   dynamic _selectedProduct;
+  bool _showUpdatedTab = false;
   final TextEditingController _searchController = TextEditingController();
+
+  bool _isProductVerified(dynamic p) => p is Map && p["qrVerified"] == true;
 
   @override
   void initState() {
@@ -222,17 +225,16 @@ class _QrProductsPageState extends State<QrProductsPage>
   void _filterProducts(String query) {
     final q = query.trim().toLowerCase();
     setState(() {
-      if (q.isEmpty) {
-        _filteredProducts = List.from(_products);
-      } else {
-        _filteredProducts = _products.where((p) {
-          final name = (p["name"] ?? "").toString().toLowerCase();
-          final upc = (p["upcController"]?.text ?? p["upc"] ?? "")
-              .toString()
-              .toLowerCase();
-          return name.contains(q) || upc.contains(q);
-        }).toList();
-      }
+      _filteredProducts = _products.where((p) {
+        final verified = _isProductVerified(p);
+        if (_showUpdatedTab != verified) return false;
+        if (q.isEmpty) return true;
+        final name = (p["name"] ?? "").toString().toLowerCase();
+        final upc = (p["upcController"]?.text ?? p["upc"] ?? "")
+            .toString()
+            .toLowerCase();
+        return name.contains(q) || upc.contains(q);
+      }).toList();
     });
   }
 
@@ -254,16 +256,23 @@ class _QrProductsPageState extends State<QrProductsPage>
       final resp = await http.patch(
         Uri.parse("${ApiConfig.baseUrl}/products/$productId"),
         headers: ApiConfig.getHeaders(_token),
-        body: jsonEncode({"upc": upc}),
+        body: jsonEncode({
+          "upc": upc,
+          "qrVerified": true,
+          "qrVerifiedAt": DateTime.now().toUtc().toIso8601String(),
+        }),
       );
 
       if (resp.statusCode == 200) {
         if (mounted) {
           setState(() {
+            product["upc"] = upc;
+            product["qrVerified"] = true;
             product["updated"] = true;
             product["isUpdating"] = false;
             _selectedProduct = null;
           });
+          _filterProducts(_searchController.text);
 
           ScaffoldMessenger.of(context).hideCurrentSnackBar();
           ScaffoldMessenger.of(context).showSnackBar(
@@ -274,7 +283,7 @@ class _QrProductsPageState extends State<QrProductsPage>
                   const SizedBox(width: 8),
                   Expanded(
                     child: Text(
-                      "${product['name'] ?? 'Product'} UPC updated to '$upc'",
+                      "${product['name'] ?? 'Product'} verified & saved",
                     ),
                   ),
                 ],
@@ -334,9 +343,6 @@ class _QrProductsPageState extends State<QrProductsPage>
         (product["upcController"] as TextEditingController).text =
             scannedValue.trim();
       });
-
-      // Auto-trigger update on scan for seamless experience
-      await _updateUPC(product);
     }
   }
 
@@ -401,6 +407,77 @@ class _QrProductsPageState extends State<QrProductsPage>
               ),
             ),
 
+            // Pending vs Updated Tabs
+            if (!_isLoading && _errorMessage.isEmpty)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: GestureDetector(
+                        onTap: () {
+                          if (_showUpdatedTab) {
+                            _showUpdatedTab = false;
+                            _filterProducts(_searchController.text);
+                          }
+                        },
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(vertical: 10),
+                          decoration: BoxDecoration(
+                            color: !_showUpdatedTab
+                                ? const Color(0xFF7C3AED)
+                                : Colors.grey.shade100,
+                            borderRadius: BorderRadius.circular(10),
+                          ),
+                          alignment: Alignment.center,
+                          child: Text(
+                            "Pending (${_products.where((p) => !_isProductVerified(p)).length})",
+                            style: TextStyle(
+                              fontWeight: FontWeight.w700,
+                              fontSize: 13,
+                              color: !_showUpdatedTab
+                                  ? Colors.white
+                                  : Colors.black87,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: GestureDetector(
+                        onTap: () {
+                          if (!_showUpdatedTab) {
+                            _showUpdatedTab = true;
+                            _filterProducts(_searchController.text);
+                          }
+                        },
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(vertical: 10),
+                          decoration: BoxDecoration(
+                            color: _showUpdatedTab
+                                ? Colors.green.shade700
+                                : Colors.grey.shade100,
+                            borderRadius: BorderRadius.circular(10),
+                          ),
+                          alignment: Alignment.center,
+                          child: Text(
+                            "Updated (${_products.where((p) => _isProductVerified(p)).length})",
+                            style: TextStyle(
+                              fontWeight: FontWeight.w700,
+                              fontSize: 13,
+                              color: _showUpdatedTab
+                                  ? Colors.white
+                                  : Colors.black87,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+
             // Products List
             Expanded(
               child: _isLoading
@@ -434,7 +511,11 @@ class _QrProductsPageState extends State<QrProductsPage>
                               child: Text(
                                 _searchController.text.isNotEmpty
                                     ? "No products match your search"
-                                    : "No products found for this company in this category",
+                                    : _products.isEmpty
+                                        ? "No products found for this company in this category"
+                                        : _showUpdatedTab
+                                            ? "No updated products yet"
+                                            : "All products in this category are updated!",
                                 style: const TextStyle(
                                   color: Colors.grey,
                                   fontSize: 16,
@@ -448,7 +529,8 @@ class _QrProductsPageState extends State<QrProductsPage>
                                 final p = _filteredProducts[index];
                                 final img = _getImage(p);
                                 final isSelected = p == _selectedProduct;
-                                final isUpdated = p["updated"] == true;
+                                final isVerified = _isProductVerified(p);
+                                final isUpdated = p["updated"] == true || isVerified;
                                 final isUpdating = p["isUpdating"] == true;
 
                                 return Container(
@@ -577,79 +659,113 @@ class _QrProductsPageState extends State<QrProductsPage>
                                               ),
                                             ],
                                             const SizedBox(height: 6),
-                                            SizedBox(
-                                              height: 38,
-                                              child: TextField(
-                                                controller:
-                                                    p["upcController"]
-                                                        as TextEditingController,
-                                                style: const TextStyle(
-                                                  fontSize: 13,
-                                                  fontWeight: FontWeight.w600,
+                                            if (isVerified)
+                                              Container(
+                                                padding: const EdgeInsets.symmetric(
+                                                  horizontal: 10,
+                                                  vertical: 6,
                                                 ),
-                                                decoration: InputDecoration(
-                                                  hintText:
-                                                      "Enter or scan barcode...",
-                                                  hintStyle: TextStyle(
-                                                    fontSize: 12,
-                                                    color: Colors.grey.shade400,
+                                                decoration: BoxDecoration(
+                                                  color: Colors.green.shade50,
+                                                  borderRadius: BorderRadius.circular(8),
+                                                  border: Border.all(
+                                                    color: Colors.green.shade300,
                                                   ),
-                                                  contentPadding:
-                                                      const EdgeInsets
-                                                          .symmetric(
-                                                    horizontal: 10,
-                                                    vertical: 8,
-                                                  ),
-                                                  isDense: true,
-                                                  filled: true,
-                                                  fillColor:
-                                                      Colors.grey.shade50,
-                                                  suffixIcon: IconButton(
-                                                    padding: EdgeInsets.zero,
-                                                    icon: const Icon(
-                                                      Icons
-                                                          .qr_code_scanner_rounded,
-                                                      size: 20,
-                                                      color: Color(0xFF7C3AED),
+                                                ),
+                                                child: Row(
+                                                  mainAxisSize: MainAxisSize.min,
+                                                  children: [
+                                                    Icon(
+                                                      Icons.verified_rounded,
+                                                      size: 16,
+                                                      color: Colors.green.shade700,
                                                     ),
-                                                    onPressed: () => _scanQR(p),
-                                                  ),
-                                                  border: OutlineInputBorder(
-                                                    borderRadius:
-                                                        BorderRadius.circular(
-                                                            8),
-                                                    borderSide: BorderSide(
-                                                      color:
-                                                          Colors.grey.shade300,
-                                                    ),
-                                                  ),
-                                                  enabledBorder:
-                                                      OutlineInputBorder(
-                                                    borderRadius:
-                                                        BorderRadius.circular(
-                                                            8),
-                                                    borderSide: BorderSide(
-                                                      color:
-                                                          Colors.grey.shade300,
-                                                    ),
-                                                  ),
-                                                  focusedBorder:
-                                                      OutlineInputBorder(
-                                                    borderRadius:
-                                                        BorderRadius.circular(
-                                                            8),
-                                                    borderSide:
-                                                      const BorderSide(
-                                                        color:
-                                                            Color(0xFF7C3AED),
-                                                        width: 1.5,
+                                                    const SizedBox(width: 6),
+                                                    Text(
+                                                      "Verified",
+                                                      style: TextStyle(
+                                                        fontSize: 13,
+                                                        fontWeight: FontWeight.w700,
+                                                        color: Colors.green.shade700,
                                                       ),
-                                                  ),
+                                                    ),
+                                                  ],
                                                 ),
-                                                onSubmitted: (_) =>
-                                                    _updateUPC(p),
+                                              )
+                                            else
+                                              SizedBox(
+                                                height: 38,
+                                                child: TextField(
+                                                  controller:
+                                                      p["upcController"]
+                                                          as TextEditingController,
+                                                  style: const TextStyle(
+                                                    fontSize: 13,
+                                                    fontWeight: FontWeight.w600,
+                                                  ),
+                                                  decoration: InputDecoration(
+                                                    hintText:
+                                                        "Enter or scan barcode...",
+                                                    hintStyle: TextStyle(
+                                                      fontSize: 12,
+                                                      color: Colors.grey.shade400,
+                                                    ),
+                                                    contentPadding:
+                                                        const EdgeInsets
+                                                            .symmetric(
+                                                      horizontal: 10,
+                                                      vertical: 8,
+                                                    ),
+                                                    isDense: true,
+                                                    filled: true,
+                                                    fillColor:
+                                                        Colors.grey.shade50,
+                                                    suffixIcon: IconButton(
+                                                      padding: EdgeInsets.zero,
+                                                      icon: const Icon(
+                                                        Icons
+                                                            .qr_code_scanner_rounded,
+                                                        size: 20,
+                                                        color: Color(0xFF7C3AED),
+                                                      ),
+                                                      onPressed: () => _scanQR(p),
+                                                    ),
+                                                    border: OutlineInputBorder(
+                                                      borderRadius:
+                                                          BorderRadius.circular(
+                                                              8),
+                                                      borderSide: BorderSide(
+                                                        color:
+                                                            Colors.grey.shade300,
+                                                      ),
+                                                    ),
+                                                    enabledBorder:
+                                                        OutlineInputBorder(
+                                                      borderRadius:
+                                                          BorderRadius.circular(
+                                                              8),
+                                                      borderSide: BorderSide(
+                                                        color:
+                                                            Colors.grey.shade300,
+                                                      ),
+                                                    ),
+                                                    focusedBorder:
+                                                        OutlineInputBorder(
+                                                      borderRadius:
+                                                          BorderRadius.circular(
+                                                              8),
+                                                      borderSide:
+                                                        const BorderSide(
+                                                          color:
+                                                              Color(0xFF7C3AED),
+                                                          width: 1.5,
+                                                        ),
+                                                    ),
+                                                  ),
+                                                  onSubmitted: (_) =>
+                                                      _updateUPC(p),
+                                                ),
                                               ),
-                                            ),
                                           ],
                                         ),
                                       ),

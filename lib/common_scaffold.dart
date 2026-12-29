@@ -126,6 +126,7 @@ class _CommonScaffoldState extends State<CommonScaffold> {
   Timer? _kitchenSyncTimer;
   Timer? _chatUnreadTimer;
   static String? _cachedChatThreadId;
+  static String? _cachedChatThreadUserId;
   String _username = 'Menu';
   String _employeeId = '';
   String? _photoUrl;
@@ -304,6 +305,11 @@ class _CommonScaffoldState extends State<CommonScaffold> {
 
       if (userId == null || userId.isEmpty) return;
 
+      if (_cachedChatThreadUserId != userId) {
+        _cachedChatThreadId = null;
+        _cachedChatThreadUserId = userId;
+      }
+
       if (_cachedChatThreadId == null || _cachedChatThreadId!.isEmpty) {
         final threadRes = await http.get(
           Uri.https(apiHostPrimary, '/api/message-threads', {
@@ -330,6 +336,7 @@ class _CommonScaffoldState extends State<CommonScaffold> {
         'sort': '-createdAt',
         'where[recipientAudience][equals]': 'staff',
         'where[status][not_equals]': 'read',
+        'where[staffUser][equals]': userId,
       };
       if (_cachedChatThreadId != null && _cachedChatThreadId!.isNotEmpty) {
         queryParams['where[thread][equals]'] = _cachedChatThreadId!;
@@ -1283,6 +1290,7 @@ class _CommonScaffoldState extends State<CommonScaffold> {
           listen: false,
         ).clearAllDrafts(notify: false);
       }
+      unawaited(GlobalKotRealtimeService.instance.disconnect());
       await clearSessionPreservingFavorites(prefs);
       if (mounted) {
         Navigator.pushReplacementNamed(context, '/login');
@@ -2338,11 +2346,13 @@ class _CommonScaffoldState extends State<CommonScaffold> {
                             _handleAttendanceBlockedNavigation();
                             return;
                           }
-                          Navigator.pushAndRemoveUntil(
+                          if (widget.pageType == PageType.chat) return;
+                          Navigator.push(
                             context,
                             _createRoute(const ChatPage()),
-                            (route) => false,
-                          );
+                          ).then((_) {
+                            if (mounted) _checkUnreadChatMessages();
+                          });
                         },
                       ),
                     Container(
@@ -2590,6 +2600,16 @@ class _CommonScaffoldState extends State<CommonScaffold> {
               return;
             }
             if (page == null) return;
+            if (type == PageType.chat) {
+              if (widget.pageType == PageType.chat) return;
+              Navigator.push(
+                context,
+                _createRoute(page),
+              ).then((_) {
+                if (mounted) _checkUnreadChatMessages();
+              });
+              return;
+            }
             Navigator.pushAndRemoveUntil(
               context,
               _createRoute(page),

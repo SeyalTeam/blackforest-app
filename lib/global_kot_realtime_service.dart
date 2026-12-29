@@ -72,12 +72,6 @@ class GlobalKotRealtimeService {
   Future<void> _loadSession() async {
     final prefs = await SharedPreferences.getInstance();
     _wsToken = (prefs.getString('token') ?? prefs.getString('auth_token') ?? '').trim();
-    if (_wsToken.isEmpty) {
-      try {
-        const storage = SafeSecureStorage();
-        _wsToken = (await storage.read(key: 'token') ?? '').trim();
-      } catch (_) {}
-    }
     _wsBranchId = (prefs.getString('branchId') ?? prefs.getString('branch') ?? prefs.getString('userBranchId') ?? '').trim();
     _wsKitchenId = (prefs.getString('kitchenId') ?? '').trim();
     _currentUserId = (prefs.getString('user_id') ?? prefs.getString('userId') ?? prefs.getString('employee_id') ?? '').trim();
@@ -252,6 +246,15 @@ class GlobalKotRealtimeService {
     if (generation != _wsConnectionGeneration) return;
     _closeSocket();
     _scheduleReconnect();
+  }
+
+  Future<void> disconnect() async {
+    _wsReconnectTimer?.cancel();
+    _wsReconnectTimer = null;
+    _wsConnectionGeneration++;
+    _wsConnecting = false;
+    _wsToken = '';
+    await _closeSocket(sendUnsubscribe: true);
   }
 
   Future<void> _closeSocket({bool sendUnsubscribe = false}) async {

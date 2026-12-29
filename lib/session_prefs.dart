@@ -26,7 +26,8 @@ Future<void> clearSessionPreservingFavorites(SharedPreferences prefs) async {
         key == kotStatusSourcePrefKey ||
         key == 'printerPort' ||
         key == 'branchIp' ||
-        key == 'printerIp') {
+        key == 'printerIp' ||
+        key == 'deviceId') {
       backup[key] = prefs.get(key);
     }
   }

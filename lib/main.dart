@@ -15,6 +15,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:blackforest_app/api_server_prefs.dart';
 import 'package:blackforest_app/notification_service.dart';
 import 'package:blackforest_app/auth_session_manager.dart';
+import 'package:blackforest_app/safe_secure_storage.dart';
 import 'package:blackforest_app/session_prefs.dart';
 import 'package:blackforest_app/app_version.dart';
 import 'package:blackforest_app/app_grid_settings.dart';
@@ -227,7 +228,13 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
     if (loginTime > 0 && !longSessionRoles.contains(cachedRole)) {
       final diff = DateTime.now().millisecondsSinceEpoch - loginTime;
       if (diff > 50400000) {
+        await GlobalKotRealtimeService.instance.disconnect();
         await clearSessionPreservingFavorites(prefs);
+        try {
+          const storage = SafeSecureStorage();
+          await storage.delete(key: 'token');
+          await storage.write(key: 'isLoggedIn', value: 'false');
+        } catch (_) {}
         return const LoginPage();
       }
     }
