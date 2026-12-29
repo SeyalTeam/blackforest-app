@@ -2772,38 +2772,41 @@ Future<List<dynamic>> fetchEmployees() async {
       if (period != null && period.isNotEmpty) 'period': period,
     };
 
-    final endpoints = [
-      Uri.parse('$_baseUrl/reports/report-card-data')
-          .replace(queryParameters: queryParams)
-          .toString(),
-      Uri.parse('$_baseUrl/report-card-data')
-          .replace(queryParameters: queryParams)
-          .toString(),
-    ];
+    final url = Uri.parse('$_baseUrl/reports/report-card-data')
+        .replace(queryParameters: queryParams)
+        .toString();
 
-    for (final url in endpoints) {
-      try {
-        final res = await http.get(
-          Uri.parse(url),
-          headers: {
-            'Accept': 'application/json',
-            'x-app-secret': 'bf_pos_9f8d7e6c5b4a3210',
-            'x-app-key': 'bf_pos_9f8d7e6c5b4a3210',
-            if (token != null) 'Authorization': 'Bearer $token',
-          },
-        ).timeout(const Duration(seconds: 15));
-        if (res.statusCode == 200) {
-          final data = jsonDecode(res.body);
-          if (data is Map<String, dynamic>) {
-            return data;
-          }
+    String? lastError;
+    try {
+      final res = await http.get(
+        Uri.parse(url),
+        headers: {
+          'Accept': 'application/json',
+          'x-app-secret': 'bf_pos_9f8d7e6c5b4a3210',
+          'x-app-key': 'bf_pos_9f8d7e6c5b4a3210',
+          if (token != null) 'Authorization': 'Bearer $token',
+        },
+      ).timeout(const Duration(seconds: 60));
+      if (res.statusCode == 200) {
+        final data = jsonDecode(res.body);
+        if (data is Map<String, dynamic>) {
+          return data;
         }
-      } catch (e) {
-        debugPrint('fetchReportCardData error ($url): $e');
+      } else {
+        lastError = 'Server error (${res.statusCode})';
+        try {
+          final errBody = jsonDecode(res.body);
+          if (errBody is Map && errBody['error'] != null) {
+            lastError = '${errBody['error']} (${res.statusCode})';
+          }
+        } catch (_) {}
       }
+    } catch (e) {
+      lastError = 'Connection error: $e';
+      debugPrint('fetchReportCardData error ($url): $e');
     }
 
-    return {'success': false};
+    return {'success': false, 'error': lastError ?? 'Failed to load report card'};
   }
 
   Future<List<dynamic>> fetchReportCardRules() async {

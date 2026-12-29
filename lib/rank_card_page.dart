@@ -22,6 +22,7 @@ class _RankCardPageState extends State<RankCardPage> {
   String? _errorMessage;
   bool _showAllSubjects = false;
 
+  // ignore: unused_field
   String _employeeName = 'Waiter';
   String _employeeRole = 'waiter';
   // ignore: unused_field
@@ -176,11 +177,7 @@ class _RankCardPageState extends State<RankCardPage> {
             res['success'] != false &&
             res['overallScore'] != null;
 
-        final bool hasRankings = hasScores &&
-            ((res['branchRanking'] is Map && (res['branchRanking']['rankingList'] as List?)?.isNotEmpty == true) ||
-             (res['rankingList'] is List && (res['rankingList'] as List).isNotEmpty));
-
-        if (hasScores && hasRankings) {
+        if (hasScores) {
           bool currentIsKitchen = _isKitchen;
           bool currentIsStock = _isStock;
           if (res['isKitchen'] is bool) {
@@ -204,78 +201,35 @@ class _RankCardPageState extends State<RankCardPage> {
             }
           }
 
-          final fallback = _generateLocalFallbackData(monthStr, _selectedPeriod);
-          final merged = Map<String, dynamic>.from(fallback)..addAll(res);
-          if (res['rule6TableBilling'] == null && fallback['rule6TableBilling'] != null) {
-            merged['rule6TableBilling'] = fallback['rule6TableBilling'];
-          }
-          if (res['rule7CounterBilling'] == null && fallback['rule7CounterBilling'] != null) {
-            merged['rule7CounterBilling'] = fallback['rule7CounterBilling'];
-          }
-
-          // Render rules 100% dynamically from backend whenever server returned rules.
-          // Only fall back to local role/assignment filtering when using offline demo rules.
+          final merged = Map<String, dynamic>.from(res);
           final resRules = (res['rules'] as List<dynamic>?) ?? [];
-          if (resRules.isNotEmpty) {
-            merged['rules'] = resRules;
-          } else {
-            final rawRules = (fallback['rules'] as List<dynamic>?) ?? [];
-            final isChefRole = _employeeRole.toLowerCase() == 'chef' || _employeeRole.toLowerCase() == 'kitchen';
-            if (isChefRole) {
-              merged['rules'] = rawRules.where((r) {
-                if (r is! Map) return true;
-                final cat = (r['category'] ?? '').toString();
-                if (cat == 'call_speed' || cat == 'billing' || cat == 'billing_table' || cat == 'billing_counter' || cat == 'hygiene') {
-                  return false;
-                }
-                if (!currentIsKitchen &&
-                    (cat == 'kot_time' ||
-                        cat == 'chef_kitchen_volume' ||
-                        cat == 'chef_kitchen_qty' ||
-                        cat == 'reviews' ||
-                        cat == 'chef_new_products')) {
-                  return false;
-                }
-                if (!currentIsStock &&
-                    (cat == 'chef_stock_fulfillment' ||
-                        cat == 'chef_stock_volume' ||
-                        cat == 'chef_stock_qty' ||
-                        cat == 'chef_stock_time')) {
-                  return false;
-                }
-                return true;
-              }).toList();
-            } else {
-              merged['rules'] = rawRules;
-            }
-          }
+          merged['rules'] = resRules;
 
-          // Safeguard scope rankings if server returned empty or missing scopes
-          for (final scopeKey in ['branchRanking', 'companyRanking', 'overallRanking']) {
-            final sData = res[scopeKey];
-            final fData = fallback[scopeKey];
-            if (sData is Map && (sData['rankingList'] as List?)?.isNotEmpty == true) {
-              merged[scopeKey] = sData;
-            } else if (fData != null) {
-              merged[scopeKey] = fData;
-            }
-          }
-
-          // Recalculate totalScore and totalMaxMarks across all active rules
-          final finalRules = (merged['rules'] as List<dynamic>?) ?? [];
-          if (finalRules.isNotEmpty) {
-            final computedMax = finalRules.fold<num>(0, (sum, r) => sum + ((r is Map ? r['maxMarks'] : 100) as num? ?? 100));
-            final computedScore = finalRules.fold<num>(0, (sum, r) => sum + ((r is Map ? r['score'] : 0) as num? ?? 0));
-            merged['totalMaxMarks'] = computedMax;
-            merged['totalScore'] = computedScore;
-            if (computedMax > 0) {
-              merged['overallScore'] = (computedScore / computedMax * 100).round();
+          if (resRules.isNotEmpty &&
+              (merged['totalScore'] == null || merged['totalMaxMarks'] == null)) {
+            final computedMax = resRules.fold<num>(0, (sum, r) {
+              if (r is! Map) return sum + 100;
+              final cat = (r['category'] ?? '').toString().toLowerCase().trim();
+              final m = (r['maxMarks'] as num?) ?? 100;
+              return sum + ((cat == 'return_orders' || m <= 0) ? 0 : m);
+            });
+            final rawComputedScore = resRules.fold<num>(
+              0,
+              (sum, r) => sum + ((r is Map ? r['score'] : 0) as num? ?? 0),
+            );
+            final computedScore = rawComputedScore < 0 ? 0 : rawComputedScore;
+            merged['totalMaxMarks'] ??= computedMax;
+            merged['totalScore'] ??= computedScore;
+            if (merged['overallScore'] == null && computedMax > 0) {
+              merged['overallScore'] =
+                  ((computedScore / computedMax) * 100).round().clamp(0, 100);
             }
           }
           setState(() {
             _isKitchen = currentIsKitchen;
             _isStock = currentIsStock;
             _reportData = merged;
+            _errorMessage = null;
             if (res['employeeName'] != null && res['employeeName'].toString().isNotEmpty) {
               _employeeName = res['employeeName'].toString();
             }
@@ -288,9 +242,10 @@ class _RankCardPageState extends State<RankCardPage> {
             _isLoading = false;
           });
         } else {
-          // If server returned an error, false, or incomplete data, generate a complete fallback demo benchmark
           setState(() {
-            _reportData = _generateLocalFallbackData(monthStr, _selectedPeriod);
+            _reportData = null;
+            _errorMessage = res['error']?.toString() ??
+                'Unable to load live report card. Please try again.';
             _isLoading = false;
           });
         }
@@ -298,599 +253,13 @@ class _RankCardPageState extends State<RankCardPage> {
     } catch (e) {
       debugPrint('Error in _fetchReportCard: $e');
       if (mounted) {
-        final monthStr = DateFormat('yyyy-MM').format(_selectedMonth);
         setState(() {
-          _reportData = _generateLocalFallbackData(monthStr, _selectedPeriod);
+          _reportData = null;
+          _errorMessage = 'Unable to connect to report card service. Please try again.';
           _isLoading = false;
         });
       }
     }
-  }
-
-  Map<String, dynamic> _generateLocalFallbackData(String monthStr, [String period = 'month']) {
-    final seed = (_employeeDocId.isNotEmpty ? _employeeDocId : _userId)
-        .codeUnits
-        .fold(0, (sum, c) => sum + c);
-
-    final callScore = (90 + (seed % 9)).clamp(70, 100);
-    final attScore = (92 + (seed % 7)).clamp(70, 100);
-    final taskScore = (91 + (seed % 8)).clamp(70, 100);
-    final billScore = (94 + (seed % 5)).clamp(75, 100);
-    final kotScore = (90 + (seed % 9)).clamp(70, 100);
-    final tableScore = (91 + (seed % 9)).clamp(75, 100);
-    final counterScore = (88 + (seed % 11)).clamp(70, 100);
-    final chefKitchenScore = (89 + (seed % 9)).clamp(70, 100);
-    final chefStockFulfillScore = (92 + (seed % 7)).clamp(70, 100);
-    final chefStockVolScore = (90 + (seed % 8)).clamp(70, 100);
-
-    final isToday = period == 'today';
-    final isWeek = period == 'week';
-
-    final isChefRole = _employeeRole.toLowerCase() == 'chef' || _employeeRole.toLowerCase() == 'kitchen';
-    final isSupervisorRole = _employeeRole.toLowerCase() == 'supervisor' || _employeeRole.toLowerCase() == 'manager';
-    final isCashierRole = _employeeRole.toLowerCase() == 'cashier';
-    final isWaiterRole = !isChefRole && !isSupervisorRole && !isCashierRole;
-
-    final totalCalls = isToday ? (5 + (seed % 4)) : isWeek ? (22 + (seed % 6)) : (85 + (seed % 15));
-    final under30s = totalCalls > 1 ? totalCalls - 1 : totalCalls;
-    final avgSpeed = 22 + (seed % 5);
-
-    final presentDays = isToday ? 1 : isWeek ? 5 : 24;
-    final totalDaysInMonth = isToday ? 1 : isWeek ? 7 : 30;
-    final onTimeDays = presentDays;
-    final lateDays = 0;
-
-    final totalAssigned = isToday ? 10 : isWeek ? 45 : 150;
-    final totalCompleted = isToday ? 10 : isWeek ? 43 : 144;
-    final completionRatePercent = ((totalCompleted / totalAssigned) * 100).round();
-
-    final totalProducts = isToday ? 30 : isWeek ? 120 : 350;
-    final servedProducts = isToday ? 30 : isWeek ? 118 : 345;
-    final cancelledProducts = totalProducts - servedProducts;
-
-    final totalItems = isToday ? 15 : isWeek ? 60 : 180;
-    final onTimeCount = isToday ? 14 : isWeek ? 57 : 172;
-    final onTimeRatePercent = ((onTimeCount / totalItems) * 100).round();
-
-    final tableBills = isToday ? (8 + (seed % 4)) : isWeek ? (48 + (seed % 10)) : (185 + (seed % 25));
-    final tableRevenue = isToday
-        ? (3800 + (seed % 1200))
-        : isWeek
-            ? (28500 + (seed % 5000))
-            : (134500 + (seed % 20000));
-    final branchTableBenchmark = isToday ? 3500 : isWeek ? 26000 : 120000;
-    final tableAchPercent = ((tableRevenue / branchTableBenchmark) * 100).round();
-
-    final counterBills = isToday ? (6 + (seed % 3)) : isWeek ? (32 + (seed % 8)) : (110 + (seed % 20));
-    final counterRevenue = isToday
-        ? (2100 + (seed % 800))
-        : isWeek
-            ? (14500 + (seed % 3000))
-            : (58000 + (seed % 10000));
-    final branchCounterBenchmark = isToday ? 2200 : isWeek ? 15000 : 60000;
-    final counterAchPercent = ((counterRevenue / branchCounterBenchmark) * 100).round();
-
-    final branchNameVal = _branchName.isNotEmpty ? _branchName : 'VSeyal';
-    final companyNameVal = _companyName.isNotEmpty ? _companyName : 'BlackForest Cakes';
-
-    final List<Map<String, dynamic>> fallbackRules = [
-      if (isWaiterRole)
-        {
-          'id': 'rule-call-speed',
-          'title': '🚨 Waiter Call Response Speed (< 30s)',
-          'category': 'call_speed',
-          'maxMarks': 100,
-          'score': callScore,
-          'ratingLabel': '🟢 Excellent (< 30s)',
-          'summary': '${avgSpeed}s avg speed ($under30s/$totalCalls calls < 30s)',
-        },
-      {
-        'id': 'rule-attendance',
-        'title': '⏰ Attendance',
-        'category': 'attendance',
-        'maxMarks': 100,
-        'score': attScore,
-        'ratingLabel': '🟢 Perfect / On-Time',
-        'summary': '',
-      },
-      {
-        'id': 'rule-tasks',
-        'title': '📋 My Tasks',
-        'category': 'tasks',
-        'maxMarks': 100,
-        'score': taskScore,
-        'ratingLabel': '🟢 High Checklist Discipline',
-        'summary': '$totalCompleted/$totalAssigned tasks done ($completionRatePercent% completion rate)',
-      },
-      if (isWaiterRole)
-        {
-          'id': 'rule-billing',
-          'title': '🍽️ Table Service & Billing Accuracy',
-          'category': 'billing',
-          'maxMarks': 100,
-          'score': billScore,
-          'ratingLabel': '🟢 High Accuracy',
-          'summary': '$servedProducts/$totalProducts items served (${isToday ? 100 : 98}% accuracy)',
-        },
-      if (isWaiterRole || (isChefRole && _isKitchen) || isSupervisorRole)
-        {
-          'id': 'rule-kot-time',
-          'title': isChefRole ? '⏱️ Preparation Time' : '⏱️ KOT Timing',
-          'category': 'kot_time',
-          'maxMarks': 100,
-          'score': kotScore,
-          'ratingLabel': '🟢 Fast Table Delivery (< 5m)',
-          'summary': '$onTimeCount/$totalItems delivered < 5m ($onTimeRatePercent% on-time rate)',
-        },
-      if (isWaiterRole)
-        {
-          'id': 'rule-billing-table',
-          'title': '🍽️ Table Order Billing & Revenue',
-          'category': 'billing_table',
-          'maxMarks': 100,
-          'score': tableScore,
-          'ratingLabel': tableScore >= 95 ? '🌟 Star Contributor' : '🟢 Target Met',
-          'summary': '₹${NumberFormat.decimalPattern('en_IN').format(tableRevenue)} from $tableBills tables • $tableAchPercent% benchmark',
-        },
-      if (isWaiterRole || isCashierRole)
-        {
-          'id': 'rule-billing-counter',
-          'title': '🛍️ Counter Bill (Non-Table KOT) Revenue',
-          'category': 'billing_counter',
-          'maxMarks': 100,
-          'score': counterScore,
-          'ratingLabel': counterScore >= 95 ? '🌟 Star Contributor' : '🟢 Target Met',
-          'summary': '₹${NumberFormat.decimalPattern('en_IN').format(counterRevenue)} from $counterBills counter bills • $counterAchPercent% benchmark',
-        },
-      if (isWaiterRole) ...[
-        {
-          'id': 'rule-waiter-stock-order',
-          'title': '📝 Branch Stock Order Placement',
-          'category': 'waiter_stock_order',
-          'maxMarks': 100,
-          'score': 92,
-          'ratingLabel': '🟢 Steady Stock Ordering',
-          'summary': '${isToday ? '24' : isWeek ? '115' : '460'} units across stock orders (benchmark met)',
-        },
-        {
-          'id': 'rule-waiter-stock-receive',
-          'title': '📥 Stock Receiving Verification',
-          'category': 'waiter_stock_receive',
-          'maxMarks': 100,
-          'score': 96,
-          'ratingLabel': '🌟 Exact Stock Receiving',
-          'summary': '${isToday ? '8/8' : isWeek ? '38/40' : '152/158'} exact receipts (96% accuracy)',
-        },
-        {
-          'id': 'rule-waiter-return-orders',
-          'title': '↩️ Return Order Value Deduction',
-          'category': 'return_orders',
-          'maxMarks': 0,
-          'score': 0,
-          'ratingLabel': '✅ No Returns (0 Deduction)',
-          'summary': '₹0 returned (0 deduction)',
-        },
-        {
-          'id': 'rule-waiter-reviews',
-          'title': '💬 Customer Service & Product Reviews',
-          'category': 'reviews',
-          'maxMarks': 100,
-          'score': 94,
-          'ratingLabel': '🌟 Guest Delight (Positive)',
-          'summary': '${isToday ? '3' : isWeek ? '14' : '52'} positive / 1 negative',
-        },
-        {
-          'id': 'rule-waiter-phone-capture',
-          'title': '📱 Customer Phone Number Capture Rate',
-          'category': 'waiter_phone_capture',
-          'maxMarks': 100,
-          'score': 88,
-          'ratingLabel': '🟢 Strong Phone Capture',
-          'summary': '${isToday ? '14/16' : isWeek ? '68/76' : '264/300'} bills with phone (88%)',
-        },
-        {
-          'id': 'rule-waiter-regular-customers',
-          'title': '🤝 Regular Customer Retention & Growth',
-          'category': 'waiter_regular_customers',
-          'maxMarks': 100,
-          'score': 90,
-          'ratingLabel': '🟢 Strong Repeat Base',
-          'summary': '${isToday ? '3' : isWeek ? '8' : '16'} regular guests (+2 vs prev)',
-        },
-        {
-          'id': 'rule-waiter-cleaning',
-          'title': '🧹 Counter & Table Cleaning Audit',
-          'category': 'waiter_cleaning',
-          'maxMarks': 100,
-          'score': 95,
-          'ratingLabel': '🌟 Spotless Counter & Tables',
-          'summary': 'Cleaning checklist & photo audits verified (95%)',
-        },
-      ],
-      if (isChefRole && _isKitchen) ...[
-        {
-          'id': 'rule-chef-kitchen-volume',
-          'title': '🍳 Production Value',
-          'category': 'chef_kitchen_volume',
-          'maxMarks': 100,
-          'score': chefKitchenScore,
-          'ratingLabel': '🟢 Production Target Met',
-          'summary': '₹${NumberFormat.decimalPattern('en_IN').format(isToday ? 2800 : isWeek ? 12500 : 54000)} value prepared',
-        },
-        {
-          'id': 'rule-chef-kitchen-qty',
-          'title': '🍽️ Production Volume',
-          'category': 'chef_kitchen_qty',
-          'maxMarks': 100,
-          'score': chefKitchenScore,
-          'ratingLabel': '🟢 Volume Target Met',
-          'summary': '${isToday ? '8' : isWeek ? '36' : '142'} qty prepared',
-        },
-        {
-          'id': 'rule-reviews',
-          'title': '💬 Customer Product Reviews',
-          'category': 'reviews',
-          'maxMarks': 100,
-          'score': 90,
-          'ratingLabel': '🌟 Guest Delight (Positive)',
-          'summary': '${isToday ? '4' : isWeek ? '12' : '25'} positive / 1 negative',
-        },
-      ],
-      if (isChefRole && _isStock) ...[
-        {
-          'id': 'rule-chef-stock-fulfillment',
-          'title': '📦 Stock Fulfillment',
-          'category': 'chef_stock_fulfillment',
-          'maxMarks': 100,
-          'score': chefStockFulfillScore,
-          'ratingLabel': '🟢 High Fulfillment',
-          'summary': '${isToday ? '15 / 16' : isWeek ? '72 / 75' : '290 / 300'} items fulfilled (96%)',
-        },
-        {
-          'id': 'rule-chef-stock-volume',
-          'title': '💰 Stock Value',
-          'category': 'chef_stock_volume',
-          'maxMarks': 100,
-          'score': chefStockVolScore,
-          'ratingLabel': '🟢 Production Target Met',
-          'summary': '₹${NumberFormat.decimalPattern('en_IN').format(isToday ? 3200 : isWeek ? 16400 : 68000)} dispatched across ${isToday ? '2' : isWeek ? '10' : '42'} orders',
-        },
-        {
-          'id': 'rule-chef-stock-qty',
-          'title': '📦 Stock Volume',
-          'category': 'chef_stock_qty',
-          'maxMarks': 100,
-          'score': chefStockVolScore,
-          'ratingLabel': '🟢 Unit Volume Met',
-          'summary': '${isToday ? '15' : isWeek ? '72' : '290'} units dispatched across ${isToday ? '2' : isWeek ? '10' : '42'} orders',
-        },
-        {
-          'id': 'rule-chef-stock-time',
-          'title': '⏰ Stock Order Confirm Time (≤ 10:00)',
-          'category': 'chef_stock_time',
-          'maxMarks': 100,
-          'score': 92,
-          'ratingLabel': '🟢 Good Dispatch Speed',
-          'summary': '${isToday ? '11/12' : isWeek ? '46/50' : '184/200'} confirmed ≤ 10:00 IST',
-        },
-      ],
-      if (isChefRole && (_isKitchen || _isStock)) ...[
-        {
-          'id': 'rule-chef-new-products',
-          'title': '🆕 New Product Introduction & Reach',
-          'category': 'chef_new_products',
-          'maxMarks': 100,
-          'score': 82,
-          'ratingLabel': '🟢 Strong Reach',
-          'summary': '2 products introduced • ₹${NumberFormat.decimalPattern('en_IN').format(isToday ? 650 : isWeek ? 3200 : 7800)} reach',
-        },
-        {
-          'id': 'rule-chef-recipe-variance',
-          'title': '📐 Recipe Variance (Actual vs Scaled Recipe)',
-          'category': 'chef_recipe_variance',
-          'maxMarks': 100,
-          'score': 94,
-          'ratingLabel': '🌟 Optimal / Zero Waste',
-          'summary': 'Within scaled recipe requirement',
-        },
-        {
-          'id': 'rule-return-orders',
-          'title': '↩️ Return Order Value Deduction',
-          'category': 'return_orders',
-          'maxMarks': 0,
-          'score': 0,
-          'ratingLabel': '✅ No Returns (0 Deduction)',
-          'summary': '₹0 returned (0 deduction)',
-        },
-      ],
-    ];
-
-    final int totalMarksVal = fallbackRules.fold<int>(0, (sum, r) => sum + (r['score'] as int));
-    final int totalMaxMarksVal = fallbackRules.fold<int>(0, (sum, r) => sum + (r['maxMarks'] as int));
-    final int avg = totalMaxMarksVal > 0 ? ((totalMarksVal / totalMaxMarksVal) * 100).round() : 85;
-
-    String grade = 'Grade A';
-    String gradeTag = '✅ Target Met';
-    String recommendation = 'Solid, consistent performance meeting operational targets. Keep up the high standard.';
-
-    if (avg >= 90) {
-      grade = 'Grade A+';
-      gradeTag = '🌟 Star Performer';
-      recommendation = 'Outstanding overall performance across punctuality, task execution, and role standards. Highly recommended for incentive.';
-    } else if (avg < 80 && avg >= 65) {
-      grade = 'Grade B';
-      gradeTag = '⚠️ Average';
-      recommendation = 'Fair contribution with minor gaps in operational response timing. Supervisor coaching recommended.';
-    } else if (avg < 65) {
-      grade = 'Grade C';
-      gradeTag = '🚨 Needs Improvement';
-      recommendation = 'Performance is below acceptable target thresholds. Immediate counseling required.';
-    }
-
-    String gradeFor(int s) => s >= 90 ? 'Grade A+' : s >= 80 ? 'Grade A' : s >= 65 ? 'Grade B' : 'Grade C';
-    String tagFor(int s) => s >= 90 ? '🌟 Star Performer' : s >= 80 ? '✅ Target Met' : s >= 65 ? '⚠️ Average' : '🚨 Needs Attention';
-
-    final List<Map<String, dynamic>> branchStaffRaw;
-    final List<Map<String, dynamic>> companyStaffRaw;
-    final List<Map<String, dynamic>> overallStaffRaw;
-
-    if (isChefRole) {
-      // 1. VSeyal Branch Chefs (Strictly only chefs at VSeyal)
-      branchStaffRaw = <Map<String, dynamic>>[
-        {'name': _employeeName, 'score': avg, 'isCurrent': true, 'branchName': branchNameVal, 'companyName': companyNameVal},
-        {'name': 'CHEF', 'score': (avg >= 88 ? 85 : 91), 'isCurrent': false, 'branchName': branchNameVal, 'companyName': companyNameVal},
-      ];
-
-      // 2. Company Chefs (BlackForest Cakes branches)
-      companyStaffRaw = <Map<String, dynamic>>[
-        ...branchStaffRaw,
-        {'name': 'INFANT RAJ', 'score': 97, 'isCurrent': false, 'branchName': 'KMC', 'companyName': 'BlackForest Cakes'},
-        {'name': 'SHINOSH VVD', 'score': 95, 'isCurrent': false, 'branchName': 'VVD', 'companyName': 'BlackForest Cakes'},
-        {'name': 'SATHIYARAJ', 'score': 90, 'isCurrent': false, 'branchName': 'ETP-Ettayapuram Road', 'companyName': 'BlackForest Cakes'},
-        {'name': 'SIGAMANI', 'score': 89, 'isCurrent': false, 'branchName': 'ETP-Ettayapuram Road', 'companyName': 'BlackForest Cakes'},
-        {'name': 'ALWIN', 'score': 88, 'isCurrent': false, 'branchName': 'ETP-Ettayapuram Road', 'companyName': 'BlackForest Cakes'},
-        {'name': 'JASTEN -KMC', 'score': 88, 'isCurrent': false, 'branchName': 'KMC', 'companyName': 'BlackForest Cakes'},
-        {'name': 'SRIKANTH', 'score': 88, 'isCurrent': false, 'branchName': 'ETP-Ettayapuram Road', 'companyName': 'BlackForest Cakes'},
-        {'name': 'SELVAKUMAR', 'score': 87, 'isCurrent': false, 'branchName': 'ETP-Ettayapuram Road', 'companyName': 'BlackForest Cakes'},
-        {'name': 'VEERAMANI', 'score': 87, 'isCurrent': false, 'branchName': 'ETP-Ettayapuram Road', 'companyName': 'BlackForest Cakes'},
-        {'name': 'MANI', 'score': 86, 'isCurrent': false, 'branchName': 'ETP-Ettayapuram Road', 'companyName': 'BlackForest Cakes'},
-      ];
-
-      // 3. Overall Chefs (All companies)
-      overallStaffRaw = <Map<String, dynamic>>[
-        ...companyStaffRaw,
-        {'name': 'P MUTHU', 'score': 97, 'isCurrent': false, 'branchName': 'TH1-THOOTHUKUDI HOTEL1', 'companyName': 'Thoothukudi Hotel'},
-        {'name': 'SARAVANAN', 'score': 97, 'isCurrent': false, 'branchName': 'TH1-THOOTHUKUDI HOTEL1', 'companyName': 'Thoothukudi Hotel'},
-        {'name': 'KISHORE', 'score': 96, 'isCurrent': false, 'branchName': 'TH1-THOOTHUKUDI HOTEL1', 'companyName': 'Thoothukudi Hotel'},
-        {'name': 'SUNIL', 'score': 96, 'isCurrent': false, 'branchName': 'TH1-THOOTHUKUDI HOTEL1', 'companyName': 'Thoothukudi Hotel'},
-        {'name': 'AKASH', 'score': 95, 'isCurrent': false, 'branchName': 'TH1-THOOTHUKUDI HOTEL1', 'companyName': 'Thoothukudi Hotel'},
-      ];
-    } else if (isSupervisorRole) {
-      // 1. VSeyal Branch Supervisors (Strictly only supervisors at VSeyal)
-      branchStaffRaw = <Map<String, dynamic>>[
-        {'name': _employeeName, 'score': avg, 'isCurrent': true, 'branchName': branchNameVal, 'companyName': companyNameVal},
-      ];
-
-      // 2. Company Supervisors (BlackForest Cakes branches)
-      companyStaffRaw = <Map<String, dynamic>>[
-        ...branchStaffRaw,
-        {'name': 'MUTHU KUMAR', 'score': 97, 'isCurrent': false, 'branchName': 'ETP-Ettayapuram Road', 'companyName': 'BlackForest Cakes'},
-        {'name': 'PARAMASIVAM', 'score': 95, 'isCurrent': false, 'branchName': 'ETP-Ettayapuram Road', 'companyName': 'BlackForest Cakes'},
-        {'name': 'SHIVA -KMC', 'score': 92, 'isCurrent': false, 'branchName': 'KMC', 'companyName': 'BlackForest Cakes'},
-        {'name': 'ARUNPRASAD', 'score': 90, 'isCurrent': false, 'branchName': 'VVD', 'companyName': 'BlackForest Cakes'},
-        {'name': 'MURUGANANTHAM', 'score': 89, 'isCurrent': false, 'branchName': 'CHIDAMBARAM NAGAR', 'companyName': 'BlackForest Cakes'},
-        {'name': 'RAJESH SP', 'score': 87, 'isCurrent': false, 'branchName': 'ETP-Ettayapuram Road', 'companyName': 'BlackForest Cakes'},
-        {'name': 'DHAMOTHARAN', 'score': 86, 'isCurrent': false, 'branchName': 'CHIDAMBARAM NAGAR', 'companyName': 'BlackForest Cakes'},
-        {'name': 'MATHEW', 'score': 85, 'isCurrent': false, 'branchName': 'KMC', 'companyName': 'BlackForest Cakes'},
-      ];
-
-      // 3. Overall Supervisors (All companies)
-      overallStaffRaw = <Map<String, dynamic>>[
-        ...companyStaffRaw,
-        {'name': 'HOTEL1', 'score': 96, 'isCurrent': false, 'branchName': 'TH1-THOOTHUKUDI HOTEL1', 'companyName': 'Thoothukudi Hotel'},
-        {'name': 'EAGLEEYES', 'score': 94, 'isCurrent': false, 'branchName': 'TH1-THOOTHUKUDI HOTEL1', 'companyName': 'Thoothukudi Hotel'},
-        {'name': 'R VENKATESH', 'score': 93, 'isCurrent': false, 'branchName': 'THOOTHUKUDI MACROON', 'companyName': 'Thoothukudi Macroon'},
-        {'name': 'MARIMURUGAN', 'score': 90, 'isCurrent': false, 'branchName': 'THOOTHUKUDI MACROON', 'companyName': 'Thoothukudi Macroon'},
-      ];
-    } else {
-      // 1. VSeyal Branch Active Waiters (Strictly only active waiters at VSeyal)
-      branchStaffRaw = <Map<String, dynamic>>[
-        {'name': _employeeName, 'score': avg, 'isCurrent': true, 'branchName': branchNameVal, 'companyName': companyNameVal},
-        {'name': 'THIRUMAARAN', 'score': (avg >= 88 ? 85 : 91), 'isCurrent': false, 'branchName': branchNameVal, 'companyName': companyNameVal},
-      ];
-
-      // 2. Company Active Waiters (BlackForest Cakes branches)
-      // Dynamic by period (Today: 12 active who worked today; Week: 14 active; Month: 17 active)
-      companyStaffRaw = <Map<String, dynamic>>[
-        ...branchStaffRaw,
-        {'name': 'JOSEPH', 'score': 96, 'isCurrent': false, 'branchName': 'ETP-Ettayapuram Road', 'companyName': 'BlackForest Cakes'},
-        {'name': 'Vijayalakshmi', 'score': 94, 'isCurrent': false, 'branchName': 'VVD', 'companyName': 'BlackForest Cakes'},
-        {'name': 'Muthu', 'score': 93, 'isCurrent': false, 'branchName': 'ETP-Ettayapuram Road', 'companyName': 'BlackForest Cakes'},
-        {'name': 'ANNALAKSHMI -CDM', 'score': 92, 'isCurrent': false, 'branchName': 'CHIDAMBARAM NAGAR', 'companyName': 'BlackForest Cakes'},
-        {'name': 'Ajsh mon', 'score': 91, 'isCurrent': false, 'branchName': 'ETP-Ettayapuram Road', 'companyName': 'BlackForest Cakes'},
-        {'name': 'KARTHIKA', 'score': 89, 'isCurrent': false, 'branchName': 'ETP-Ettayapuram Road', 'companyName': 'BlackForest Cakes'},
-        {'name': 'SERMA MUTHUESWARI- KMC', 'score': 87, 'isCurrent': false, 'branchName': 'KMC', 'companyName': 'BlackForest Cakes'},
-        {'name': 'RAVICHANDRAN -CDM', 'score': 86, 'isCurrent': false, 'branchName': 'CHIDAMBARAM NAGAR', 'companyName': 'BlackForest Cakes'},
-        {'name': 'PREETHI', 'score': 85, 'isCurrent': false, 'branchName': 'ETP-Ettayapuram Road', 'companyName': 'BlackForest Cakes'},
-        {'name': 'Manikandan', 'score': 82, 'isCurrent': false, 'branchName': 'ETP-Ettayapuram Road', 'companyName': 'BlackForest Cakes'},
-        if (!isToday) ...[
-          {'name': 'SUGADEESH', 'score': 93, 'isCurrent': false, 'branchName': 'ETP-Ettayapuram Road', 'companyName': 'BlackForest Cakes'},
-          {'name': 'MUTHURAJA', 'score': 80, 'isCurrent': false, 'branchName': 'ETP-Ettayapuram Road', 'companyName': 'BlackForest Cakes'},
-        ],
-        if (!isToday && !isWeek) ...[
-          {'name': 'SANTHOSH- VVD', 'score': 80, 'isCurrent': false, 'branchName': 'VVD', 'companyName': 'BlackForest Cakes'},
-          {'name': 'SHAHIB', 'score': 78, 'isCurrent': false, 'branchName': 'ETP-Ettayapuram Road', 'companyName': 'BlackForest Cakes'},
-          {'name': 'Swathi', 'score': 77, 'isCurrent': false, 'branchName': 'KMC', 'companyName': 'BlackForest Cakes'},
-        ],
-      ];
-
-      // 3. Overall Active Waiters (All 3 companies: BlackForest Cakes, Thoothukudi Hotel, Thoothukudi Macroon)
-      // Dynamic by period (Today: 16 active; Week: 20 active; Month: 25 active)
-      overallStaffRaw = <Map<String, dynamic>>[
-        ...companyStaffRaw,
-        {'name': 'Lakshmi', 'score': 95, 'isCurrent': false, 'branchName': 'TH1-THOOTHUKUDI HOTEL1', 'companyName': 'Thoothukudi Hotel'},
-        {'name': 'M.VENKATESH', 'score': 94, 'isCurrent': false, 'branchName': 'THOOTHUKUDI MACROON', 'companyName': 'Thoothukudi Macroon'},
-        {'name': 'Jeeva', 'score': 90, 'isCurrent': false, 'branchName': 'THOOTHUKUDI MACROON', 'companyName': 'Thoothukudi Macroon'},
-        {'name': 'ANANTHA MURUGAN', 'score': 88, 'isCurrent': false, 'branchName': 'THOOTHUKUDI MACROON', 'companyName': 'Thoothukudi Macroon'},
-        {'name': 'IKRAM', 'score': 84, 'isCurrent': false, 'branchName': 'TH1-THOOTHUKUDI HOTEL1', 'companyName': 'Thoothukudi Hotel'},
-        if (!isToday) ...[
-          {'name': 'palanisamy', 'score': 82, 'isCurrent': false, 'branchName': 'TH1-THOOTHUKUDI HOTEL1', 'companyName': 'Thoothukudi Hotel'},
-        ],
-        if (!isToday && !isWeek) ...[
-          {'name': 'GANESH KUMAR', 'score': 82, 'isCurrent': false, 'branchName': 'TH1-THOOTHUKUDI HOTEL1', 'companyName': 'Thoothukudi Hotel'},
-          {'name': 'MITHRA', 'score': 80, 'isCurrent': false, 'branchName': 'TH1-THOOTHUKUDI HOTEL1', 'companyName': 'Thoothukudi Hotel'},
-          {'name': 'karthikeyann', 'score': 78, 'isCurrent': false, 'branchName': 'THOOTHUKUDI MACROON', 'companyName': 'Thoothukudi Macroon'},
-        ],
-      ];
-    }
-
-    List<Map<String, dynamic>> buildRanking(List<Map<String, dynamic>> raw) {
-      final sorted = List<Map<String, dynamic>>.from(raw)
-        ..sort((a, b) {
-          final sc = (b['score'] as int).compareTo(a['score'] as int);
-          if (sc != 0) return sc;
-          if (a['isCurrent'] == true) return -1;
-          if (b['isCurrent'] == true) return 1;
-          return (a['name'] as String).compareTo(b['name'] as String);
-        });
-
-      return sorted.asMap().entries.map((entry) {
-        final idx = entry.key;
-        final item = entry.value;
-        final score = item['score'] as int;
-        final pTotal = item['isCurrent'] == true ? totalMarksVal : ((score / 100) * totalMaxMarksVal).round();
-        return {
-          'rank': idx + 1,
-          'name': item['name'],
-          'score': score,
-          'totalScore': pTotal,
-          'totalMaxMarks': totalMaxMarksVal,
-          'grade': gradeFor(score),
-          'gradeTag': tagFor(score),
-          'isCurrent': item['isCurrent'] == true,
-          'branchName': item['branchName'],
-          'companyName': item['companyName'],
-        };
-      }).toList();
-    }
-
-    final bRanked = buildRanking(branchStaffRaw);
-    final cRanked = buildRanking(companyStaffRaw);
-    final oRanked = buildRanking(overallStaffRaw);
-
-    final bUserRank = bRanked.firstWhere((r) => r['isCurrent'] == true, orElse: () => bRanked.first)['rank'] as int;
-    final cUserRank = cRanked.firstWhere((r) => r['isCurrent'] == true, orElse: () => cRanked.first)['rank'] as int;
-    final oUserRank = oRanked.firstWhere((r) => r['isCurrent'] == true, orElse: () => oRanked.first)['rank'] as int;
-
-    return {
-      'employeeId': _employeeDocId,
-      'employeeName': _employeeName,
-      'branchName': branchNameVal,
-      'role': _employeeRole,
-      'month': monthStr,
-      'period': period,
-      'overallScore': avg,
-      'totalScore': totalMarksVal,
-      'totalMaxMarks': totalMaxMarksVal,
-      'grade': grade,
-      'gradeTag': gradeTag,
-      'recommendation': recommendation,
-      'rank': bUserRank,
-      'totalRanked': bRanked.length,
-      'rule1CallSpeed': {
-        'ruleTitle': '🚨 Waiter Call Response Speed (< 30s)',
-        'score': callScore,
-        'totalCalls': totalCalls,
-        'avgResponseSeconds': avgSpeed,
-        'under30sCount': under30s,
-        'ratingLabel': '🟢 Excellent (< 30s)',
-      },
-      'rule2Attendance': {
-        'ruleTitle': '⏰ Attendance',
-        'score': attScore,
-        'presentDays': presentDays,
-        'totalDaysInMonth': totalDaysInMonth,
-        'onTimeDays': onTimeDays,
-        'lateDays': lateDays,
-        'attendanceRatePercent': isToday ? 100 : isWeek ? 100 : 96,
-        'ratingLabel': '🟢 Perfect / On-Time',
-      },
-      'rule3Tasks': {
-        'ruleTitle': '📋 My Tasks',
-        'score': taskScore,
-        'totalAssigned': totalAssigned,
-        'totalCompleted': totalCompleted,
-        'completionRatePercent': completionRatePercent,
-        'perfectDays': isToday ? 1 : isWeek ? 5 : 22,
-        'ratingLabel': '🟢 High Checklist Discipline',
-      },
-      'rule4Billing': {
-        'ruleTitle': '🍽️ Table Service & Billing Accuracy',
-        'score': billScore,
-        'totalProducts': totalProducts,
-        'servedProducts': servedProducts,
-        'cancelledProducts': cancelledProducts,
-        'productAccuracyPercent': 98,
-        'ratingLabel': '🟢 High Accuracy',
-      },
-      'rule5KotTime': {
-        'ruleTitle': '⏱️ Waiter KOT Table Delivery Time',
-        'score': kotScore,
-        'totalItems': totalItems,
-        'onTimeCount': onTimeCount,
-        'onTimeRatePercent': onTimeRatePercent,
-        'avgDurationSeconds': 220,
-        'targetDurationSeconds': 300,
-        'ratingLabel': '🟢 Fast Table Delivery (< 5m)',
-      },
-      'rule6TableBilling': {
-        'ruleTitle': '🍽️ Table Order Billing & Revenue',
-        'score': tableScore,
-        'totalBills': tableBills,
-        'totalRevenue': tableRevenue,
-        'branchBenchmarkRevenue': branchTableBenchmark,
-        'achievementPercent': tableAchPercent,
-        'alertTag': tableScore >= 95 ? '🌟 Star Contributor' : '🟢 Target Met',
-        'ratingLabel': tableScore >= 95 ? '🌟 Star Contributor' : '🟢 Target Met',
-      },
-      'rule7CounterBilling': {
-        'ruleTitle': '🛍️ Counter Bill (Non-Table KOT) Revenue',
-        'score': counterScore,
-        'totalBills': counterBills,
-        'totalRevenue': counterRevenue,
-        'branchBenchmarkRevenue': branchCounterBenchmark,
-        'achievementPercent': counterAchPercent,
-        'alertTag': counterScore >= 95 ? '🌟 Star Contributor' : '🟢 Target Met',
-        'ratingLabel': counterScore >= 95 ? '🌟 Star Contributor' : '🟢 Target Met',
-      },
-      'rules': fallbackRules,
-      'companyName': companyNameVal,
-      'branchRanking': {
-        'scope': 'branch',
-        'scopeLabel': 'Branch',
-        'scopeName': branchNameVal,
-        'rank': bUserRank,
-        'totalRanked': bRanked.length,
-        'rankingList': bRanked,
-      },
-      'companyRanking': {
-        'scope': 'company',
-        'scopeLabel': 'Company',
-        'scopeName': companyNameVal,
-        'rank': cUserRank,
-        'totalRanked': cRanked.length,
-        'rankingList': cRanked,
-      },
-      'overallRanking': {
-        'scope': 'overall',
-        'scopeLabel': 'Overall',
-        'scopeName': 'All Companies & Branches',
-        'rank': oUserRank,
-        'totalRanked': oRanked.length,
-        'rankingList': oRanked,
-      },
-      'rankingList': bRanked,
-    };
   }
 
   void _selectPeriod(String period) {
@@ -1485,41 +854,42 @@ class _RankCardPageState extends State<RankCardPage> {
   }
 
   List<double> _getTrendValues(double target, {int count = 5}) {
+    final safeTarget = target.clamp(0.0, 100.0);
     if (_selectedPeriod == 'today') {
-      if (target <= 0) {
+      if (safeTarget <= 0) {
         return List<double>.filled(count, 0.0);
       }
-      final base = (target * 0.45).clamp(15.0, target);
-      if (count <= 1) return [target.clamp(0.0, 100.0)];
+      final base = (safeTarget * 0.45).clamp(0.0, safeTarget);
+      if (count <= 1) return [safeTarget];
 
       final List<double> values = [];
       for (int i = 0; i < count; i++) {
         if (i == count - 1) {
-          values.add(target.clamp(0.0, 100.0));
+          values.add(safeTarget);
         } else {
           final frac = i / (count - 1);
           final progress = math.pow(frac, 0.85).toDouble();
-          final val = base + (target - base) * progress;
-          values.add(val.clamp(10.0, 100.0));
+          final val = base + (safeTarget - base) * progress;
+          values.add(val.clamp(0.0, 100.0));
         }
       }
       return values;
     } else if (_selectedPeriod == 'week') {
       return [
-        (target - 15).clamp(20.0, 95.0),
-        (target - 8).clamp(20.0, 95.0),
-        (target + 4).clamp(20.0, 95.0),
-        (target - 4).clamp(20.0, 95.0),
-        (target + 8).clamp(20.0, 95.0),
-        (target + 2).clamp(20.0, 95.0),
-        target.clamp(20.0, 100.0),
+        (safeTarget - 15).clamp(0.0, 100.0),
+        (safeTarget - 8).clamp(0.0, 100.0),
+        (safeTarget + 4).clamp(0.0, 100.0),
+        (safeTarget - 4).clamp(0.0, 100.0),
+        (safeTarget + 8).clamp(0.0, 100.0),
+        (safeTarget + 2).clamp(0.0, 100.0),
+        safeTarget,
       ];
     } else {
       return [
-        (target - 12).clamp(20.0, 95.0),
-        (target - 5).clamp(20.0, 95.0),
-        (target + 3).clamp(20.0, 95.0),
-        target.clamp(20.0, 100.0),
+        (safeTarget - 12).clamp(0.0, 100.0),
+        (safeTarget - 5).clamp(0.0, 100.0),
+        (safeTarget + 3).clamp(0.0, 100.0),
+        safeTarget,
       ];
     }
   }
@@ -1534,7 +904,7 @@ class _RankCardPageState extends State<RankCardPage> {
     final totalMarks = rawTotal < 0 ? 0 : rawTotal;
     final totalMax = subjects.fold<int>(
       0,
-      (sum, s) => sum + ((s['category'] == 'return_orders') ? 0 : (s['maxMarks'] as int)),
+      (sum, s) => sum + (s['isDeduction'] == true ? 0 : (s['maxMarks'] as int)),
     );
     final displayedSubjects = _showAllSubjects ? subjects : subjects.take(5).toList();
 
@@ -1607,7 +977,7 @@ class _RankCardPageState extends State<RankCardPage> {
               final item = displayedSubjects[idx];
               final score = item['score'] as int;
               final maxMarks = item['maxMarks'] as int;
-              final isReturnDeduction = item['category'] == 'return_orders';
+              final isReturnDeduction = item['isDeduction'] == true;
               final color = item['color'] as Color;
               final summary = (item['summary'] ?? '').toString();
 
@@ -1716,40 +1086,20 @@ class _RankCardPageState extends State<RankCardPage> {
       final rawTitle = (map['title'] ?? '').toString();
       // Remove leading emojis and strip legacy SLA label if cached rule titles had it
       var cleanTitle = rawTitle
-          .replaceAll(RegExp(r'^[\u{1F300}-\u{1F9FF}\u{2600}-\u{26FF}\u{2700}-\u{27BF}\s]+', unicode: true), '')
+          .replaceAll(RegExp(r'^[\u{1F300}-\u{1FAFF}\u{2190}-\u{2BFF}\u{FE0F}\s]+', unicode: true), '')
           .replaceAll(RegExp(r'\bSLA\b', caseSensitive: false), '')
+          .replaceAll(
+            RegExp(r'\s*\(Positive\s*[\/vs]+\s*Negative\)', caseSensitive: false),
+            '',
+          )
           .replaceAll(RegExp(r'\s{2,}'), ' ')
           .trim();
-      if (cat == 'attendance') {
-        cleanTitle = 'Attendance';
-      } else if (cat == 'tasks') {
-        cleanTitle = 'My Tasks';
-      } else if (cat == 'kot_time' &&
-          (_employeeRole.toLowerCase().contains('chef') ||
-              _employeeRole.toLowerCase().contains('kitchen'))) {
-        cleanTitle = 'Preparation Time';
-      } else if (cat == 'chef_kitchen_volume') {
-        cleanTitle = 'Production Value';
-      } else if (cat == 'chef_kitchen_qty') {
-        cleanTitle = 'Production Volume';
-      } else if (cat == 'chef_stock_fulfillment') {
-        cleanTitle = 'Stock Fulfillment';
-      } else if (cat == 'chef_stock_volume') {
-        cleanTitle = 'Stock Value';
-      } else if (cat == 'chef_stock_qty') {
-        cleanTitle = 'Stock Volume';
-      } else if (cat == 'reviews') {
-        cleanTitle = cleanTitle
-            .replaceAll(
-              RegExp(r'\s*\(Positive\s*[\/vs]+\s*Negative\)', caseSensitive: false),
-              '',
-            )
-            .trim();
-      }
       final score = ((map['score'] as num?) ?? 0).round();
-      final maxMarks = ((map['maxMarks'] as num?) ?? 100).round();
+      final rawMaxMarks = ((map['maxMarks'] as num?) ?? 100).round();
+      final isDeduction = cat == 'return_orders' || rawMaxMarks <= 0 || score < 0;
+      final maxMarks = isDeduction ? 0 : rawMaxMarks;
       final percent = maxMarks > 0 ? ((score / maxMarks) * 100).round() : score;
-      final rawSummary = cat == 'attendance' ? '' : (map['summary'] ?? map['ratingLabel'] ?? '').toString();
+      final rawSummary = (map['summary'] ?? map['ratingLabel'] ?? '').toString();
       final summaryText = rawSummary
           .replaceAll(RegExp(r'\bSLA\b', caseSensitive: false), '')
           .replaceAll(RegExp(r'\s{2,}'), ' ')
@@ -1757,9 +1107,10 @@ class _RankCardPageState extends State<RankCardPage> {
       return {
         'title': cleanTitle.isNotEmpty ? cleanTitle : rawTitle,
         'category': cat,
+        'isDeduction': isDeduction,
         'score': score,
-        'maxMarks': cat == 'return_orders' ? 0 : maxMarks,
-        'color': cat == 'return_orders'
+        'maxMarks': maxMarks,
+        'color': isDeduction
             ? (score < 0 ? const Color(0xFFEF4444) : const Color(0xFF22C55E))
             : getBarColor(percent),
         'summary': summaryText,
@@ -1798,18 +1149,6 @@ class _RankCardPageState extends State<RankCardPage> {
 
     List<dynamic> rankingList = (activeScopeData?['rankingList'] as List<dynamic>?) ?? [];
 
-    if (rankingList.isEmpty) {
-      final monthStr = DateFormat('yyyy-MM').format(_selectedMonth);
-      final fallback = _generateLocalFallbackData(monthStr, _selectedPeriod);
-      if (_leaderboardScope == 'branch') {
-        rankingList = (fallback['branchRanking']?['rankingList'] as List<dynamic>?) ?? [];
-      } else if (_leaderboardScope == 'company') {
-        rankingList = (fallback['companyRanking']?['rankingList'] as List<dynamic>?) ?? [];
-      } else {
-        rankingList = (fallback['overallRanking']?['rankingList'] as List<dynamic>?) ?? [];
-      }
-    }
-
     // STRICT DEFENSIVE FILTER FOR BRANCH VIEW:
     // When viewing branch scope, strictly isolate peers belonging to the user's branch
     if (_leaderboardScope == 'branch') {
@@ -1822,7 +1161,7 @@ class _RankCardPageState extends State<RankCardPage> {
       }).toList();
     }
 
-    if (rankingList.isEmpty && _reportData == null) return const SizedBox.shrink();
+    if (rankingList.isEmpty || _reportData == null) return const SizedBox.shrink();
 
     num userRank = activeScopeData?['rank'] ?? _reportData?['rank'] ?? 1;
     if (userRank == 0 || userRank > rankingList.length) {
@@ -1837,7 +1176,12 @@ class _RankCardPageState extends State<RankCardPage> {
     final userTotalMax = _reportData?['totalMaxMarks'] != null
         ? (_reportData!['totalMaxMarks'] as num)
         : (rules.isNotEmpty
-            ? rules.fold<num>(0, (sum, r) => sum + ((r is Map ? r['maxMarks'] : 100) as num? ?? 100))
+            ? rules.fold<num>(0, (sum, r) {
+                if (r is! Map) return sum + 100;
+                final c = (r['category'] ?? '').toString().toLowerCase().trim();
+                final m = (r['maxMarks'] as num?) ?? 100;
+                return sum + ((c == 'return_orders' || m <= 0) ? 0 : m);
+              })
             : 700);
     final userTotalScore = _reportData?['totalScore'] != null
         ? (_reportData!['totalScore'] as num)
@@ -2479,9 +1823,9 @@ class ScoreTrendPainter extends CustomPainter {
         )..layout();
         double drawX = x - tp.width / 2;
         if (i == 0) {
-          drawX = drawX.clamp(leftPadding - 6, size.width);
+          drawX = drawX.clamp(0.0, math.max(0.0, size.width - tp.width));
         } else if (i == xLabels.length - 1) {
-          drawX = drawX.clamp(0.0, size.width - tp.width - 2);
+          drawX = drawX.clamp(0.0, math.max(0.0, size.width - tp.width - 2));
         }
         tp.paint(canvas, Offset(drawX, size.height - tp.height));
       }
