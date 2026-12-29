@@ -9,8 +9,8 @@ import 'package:intl/intl.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'api_service.dart';
+import 'attendance_flow_pages.dart';
 import 'camera_page.dart';
-import 'daily_tasks_page.dart';
 import 'safe_secure_storage.dart';
 
 class DutyEndPage extends StatefulWidget {
@@ -87,7 +87,11 @@ class _DutyEndPageState extends State<DutyEndPage> {
         ).where(
           (t) =>
               (t['frequency']?.toString() ?? '').toLowerCase().trim() !=
-              'random',
+                  'random' &&
+              (t['taskTiming']?.toString() ?? 'after_punch_in')
+                      .toLowerCase()
+                      .trim() ==
+                  'before_punch_out',
         ).toList();
         final completed = <Map<String, dynamic>>[];
         final pending = <Map<String, dynamic>>[];
@@ -201,7 +205,10 @@ class _DutyEndPageState extends State<DutyEndPage> {
               Navigator.push(
                 context,
                 MaterialPageRoute(
-                  builder: (context) => DailyTasksPage(attendanceId: widget.attendanceId),
+                  builder: (context) => BeforePunchOutTasksPage(
+                    employeeName: 'Team Member',
+                    attendanceId: widget.attendanceId,
+                  ),
                 ),
               ).then((_) => _loadTasks());
             },
@@ -606,7 +613,8 @@ class _DutyEndPageState extends State<DutyEndPage> {
                                 Navigator.push(
                                   context,
                                   MaterialPageRoute(
-                                    builder: (context) => DailyTasksPage(
+                                    builder: (context) => BeforePunchOutTasksPage(
+                                      employeeName: 'Team Member',
                                       attendanceId: widget.attendanceId,
                                     ),
                                   ),

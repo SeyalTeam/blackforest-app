@@ -1,5 +1,7 @@
 import 'dart:async';
+import 'dart:io';
 import 'package:flutter/material.dart';
+import 'package:image_picker/image_picker.dart';
 import 'package:intl/intl.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'api_service.dart';
@@ -547,6 +549,10 @@ class _StartMyWorkPageState extends State<StartMyWorkPage> {
                   (t) =>
                       (t['frequency']?.toString() ?? '').toLowerCase().trim() !=
                           'random' &&
+                      (t['taskTiming']?.toString() ?? 'after_punch_in')
+                              .toLowerCase()
+                              .trim() !=
+                          'before_punch_out' &&
                       t['requiresPhoto'] != true,
                 )
                 .toList();
@@ -946,6 +952,621 @@ class _StartMyWorkPageState extends State<StartMyWorkPage> {
                     isLoading: _isStartingWork,
                     enabled: _allRoutineAnswered,
                     onPressed: _handleStartMyWork,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Before Punch-Out Tasks Check — identical visual layout to StartMyWorkPage,
+/// shown when employee clicks Punch Out and has unanswered "Before Punch-Out" tasks.
+class BeforePunchOutTasksPage extends StatefulWidget {
+  final String employeeName;
+  final String employeeRole;
+  final String? attendanceId;
+
+  const BeforePunchOutTasksPage({
+    super.key,
+    required this.employeeName,
+    this.employeeRole = '',
+    this.attendanceId,
+  });
+
+  @override
+  State<BeforePunchOutTasksPage> createState() =>
+      _BeforePunchOutTasksPageState();
+}
+
+class _BeforePunchOutTasksPageState extends State<BeforePunchOutTasksPage> {
+  final ImagePicker _picker = ImagePicker();
+  bool _isLoading = true;
+  List<Map<String, dynamic>> _punchOutTasks = [];
+  final Set<String> _togglingTaskIds = {};
+
+  @override
+  void initState() {
+    super.initState();
+    _fetchPunchOutTasks();
+  }
+
+  bool _isTaskYes(Map<String, dynamic> task) {
+    final status = task['status']?.toString().toLowerCase().trim();
+    if (status == 'yes') return true;
+    if (status == null && task['completed'] == true) return true;
+    return false;
+  }
+
+  bool _isTaskNo(Map<String, dynamic> task) {
+    return task['status']?.toString().toLowerCase().trim() == 'no';
+  }
+
+  bool _isTaskNoComplaint(Map<String, dynamic> task) {
+    return task['status']?.toString().toLowerCase().trim() == 'no_complaint';
+  }
+
+  bool _isTaskAnswered(Map<String, dynamic> task) {
+    return _isTaskYes(task) || _isTaskNo(task) || _isTaskNoComplaint(task);
+  }
+
+  bool get _allTasksAnswered =>
+      _punchOutTasks.isEmpty || _punchOutTasks.every(_isTaskAnswered);
+
+  Future<void> _fetchPunchOutTasks() async {
+    setState(() => _isLoading = true);
+    try {
+      final res = await ApiService.instance.fetchMyDailyTasks();
+      if (res['success'] == true && res['tasks'] is List) {
+        final all = List<Map<String, dynamic>>.from(
+          (res['tasks'] as List).map((e) => Map<String, dynamic>.from(e as Map)),
+        );
+        if (mounted) {
+          setState(() {
+            _punchOutTasks = all
+                .where(
+                  (t) =>
+                      (t['frequency']?.toString() ?? '').toLowerCase().trim() !=
+                          'random' &&
+                      (t['taskTiming']?.toString() ?? 'after_punch_in')
+                              .toLowerCase()
+                              .trim() ==
+                          'before_punch_out',
+                )
+                .toList();
+          });
+        }
+      }
+    } catch (e) {
+      debugPrint('BeforePunchOutTasksPage fetch error: $e');
+    } finally {
+      if (mounted) setState(() => _isLoading = false);
+    }
+  }
+
+  Future<void> _handleTaskAction(
+    Map<String, dynamic> task,
+    String targetStatus,
+  ) async {
+    final taskId = task['id']?.toString() ?? '';
+    final currentStatus = task['status']?.toString();
+    if (currentStatus == targetStatus || _togglingTaskIds.contains(taskId)) {
+      return;
+    }
+
+    if (targetStatus == 'yes' && task['requiresPhoto'] == true) {
+      await _showPhotoProofSheet(task);
+      return;
+    }
+
+    final index = _punchOutTasks.indexWhere((t) => t['id']?.toString() == taskId);
+    if (index == -1) return;
+
+    final bool targetCompleted =
+        targetStatus == 'yes' || targetStatus == 'no_complaint';
+
+    setState(() {
+      _togglingTaskIds.add(taskId);
+      _punchOutTasks[index]['status'] = targetStatus;
+      _punchOutTasks[index]['completed'] = targetCompleted;
+      _punchOutTasks[index]['completedAt'] = DateTime.now().toIso8601String();
+    });
+
+    try {
+      final res = await ApiService.instance.toggleDailyTask(
+        taskId: taskId,
+        status: targetStatus,
+        completed: targetCompleted,
+      );
+      if (res['success'] != true && mounted) {
+        setState(() {
+          _punchOutTasks[index]['status'] = currentStatus;
+          _punchOutTasks[index]['completed'] = currentStatus == 'yes';
+        });
+      }
+    } catch (e) {
+      debugPrint('BeforePunchOutTasksPage toggle error: $e');
+      if (mounted) {
+        setState(() {
+          _punchOutTasks[index]['status'] = currentStatus;
+          _punchOutTasks[index]['completed'] = currentStatus == 'yes';
+        });
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _togglingTaskIds.remove(taskId));
+      }
+    }
+  }
+
+  Future<void> _showPhotoProofSheet(Map<String, dynamic> task) async {
+    final taskId = task['id']?.toString() ?? '';
+    final title = task['title']?.toString() ?? 'Punch-Out Task';
+
+    await showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (ctx) {
+        File? capturedImage;
+        bool isSubmitting = false;
+
+        return StatefulBuilder(
+          builder: (sheetCtx, setSheetState) {
+            Future<void> pickImage(ImageSource source) async {
+              final XFile? file = await _picker.pickImage(
+                source: source,
+                imageQuality: 80,
+                maxWidth: 1600,
+              );
+              if (file != null) {
+                setSheetState(() => capturedImage = File(file.path));
+              }
+            }
+
+            Future<void> submit() async {
+              if (capturedImage == null) return;
+              setSheetState(() => isSubmitting = true);
+              try {
+                final uploadRes =
+                    await ApiService.instance.uploadTaskProofImage(capturedImage!);
+                final photoId = uploadRes['id']?.toString();
+                final photoUrl = uploadRes['url']?.toString();
+
+                final res = await ApiService.instance.toggleDailyTask(
+                  taskId: taskId,
+                  status: 'yes',
+                  completed: true,
+                  photoId: photoId,
+                  photoUrl: photoUrl,
+                );
+                if (res['success'] == true) {
+                  if (mounted) {
+                    setState(() {
+                      final idx = _punchOutTasks
+                          .indexWhere((t) => t['id']?.toString() == taskId);
+                      if (idx != -1) {
+                        _punchOutTasks[idx]['status'] = 'yes';
+                        _punchOutTasks[idx]['completed'] = true;
+                        _punchOutTasks[idx]['photoUrl'] = photoUrl;
+                      }
+                    });
+                  }
+                  if (ctx.mounted) Navigator.pop(ctx);
+                } else {
+                  setSheetState(() => isSubmitting = false);
+                }
+              } catch (e) {
+                setSheetState(() => isSubmitting = false);
+                if (sheetCtx.mounted) {
+                  ScaffoldMessenger.of(sheetCtx).showSnackBar(
+                    SnackBar(
+                      content: Text('Photo upload failed: $e'),
+                      backgroundColor: Colors.red,
+                    ),
+                  );
+                }
+              }
+            }
+
+            return Container(
+              padding: EdgeInsets.only(
+                top: 20,
+                left: 20,
+                right: 20,
+                bottom: 20 + MediaQuery.of(sheetCtx).viewInsets.bottom,
+              ),
+              decoration: const BoxDecoration(
+                color: Colors.white,
+                borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+              ),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Text(
+                    'Photo Proof Required: $title',
+                    style: const TextStyle(
+                      fontSize: 16,
+                      fontWeight: FontWeight.w800,
+                      color: Color(0xFF1E293B),
+                    ),
+                  ),
+                  const SizedBox(height: 14),
+                  if (capturedImage != null)
+                    ClipRRect(
+                      borderRadius: BorderRadius.circular(12),
+                      child: Image.file(
+                        capturedImage!,
+                        height: 190,
+                        fit: BoxFit.cover,
+                      ),
+                    )
+                  else
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        ElevatedButton.icon(
+                          onPressed: () => pickImage(ImageSource.camera),
+                          icon: const Icon(Icons.camera_alt_rounded, size: 18),
+                          label: const Text('Take Photo'),
+                        ),
+                        const SizedBox(width: 10),
+                        OutlinedButton.icon(
+                          onPressed: () => pickImage(ImageSource.gallery),
+                          icon: const Icon(Icons.photo_library_rounded, size: 18),
+                          label: const Text('Gallery'),
+                        ),
+                      ],
+                    ),
+                  if (capturedImage != null) ...[
+                    const SizedBox(height: 12),
+                    ElevatedButton(
+                      onPressed: isSubmitting ? null : submit,
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: const Color(0xFF16A34A),
+                        foregroundColor: Colors.white,
+                        padding: const EdgeInsets.symmetric(vertical: 12),
+                      ),
+                      child: isSubmitting
+                          ? const SizedBox(
+                              width: 18,
+                              height: 18,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 2,
+                                color: Colors.white,
+                              ),
+                            )
+                          : const Text(
+                              'Submit Photo & Mark Done',
+                              style: TextStyle(fontWeight: FontWeight.w800),
+                            ),
+                    ),
+                  ],
+                ],
+              ),
+            );
+          },
+        );
+      },
+    );
+  }
+
+  String _resolveEmoji(Map<String, dynamic> task) {
+    final iconField = task['icon']?.toString().trim() ?? '';
+    if (iconField.isNotEmpty && iconField != 'custom') {
+      if (iconField.length <= 4) return iconField;
+    }
+    final title = task['title']?.toString() ?? '';
+    final desc = task['description']?.toString() ?? '';
+    final lower = '$title $desc'.toLowerCase();
+    if (lower.contains('clean') ||
+        lower.contains('தூய்மை') ||
+        lower.contains('சுத்தம்')) {
+      return '🧹';
+    }
+    if (lower.contains('stock') || lower.contains('inventory')) return '📦';
+    if (lower.contains('cash') || lower.contains('bill')) return '💰';
+    if (lower.contains('complaint') || lower.contains('புகார்')) return '💬';
+    return '🌙';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final answeredCount = _punchOutTasks.where(_isTaskAnswered).length;
+    final totalCount = _punchOutTasks.length;
+
+    return PopScope(
+      canPop: true,
+      child: Scaffold(
+        body: Container(
+          width: double.infinity,
+          height: double.infinity,
+          decoration: AttendanceFlowTheme.pageGradient,
+          child: SafeArea(
+            child: Column(
+              children: [
+                Padding(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+                  child: Row(
+                    children: [
+                      IconButton(
+                        icon: const Icon(
+                          Icons.arrow_back_ios_new_rounded,
+                          color: Colors.white70,
+                          size: 20,
+                        ),
+                        onPressed: () =>
+                            Navigator.pop(context, _allTasksAnswered),
+                      ),
+                      const Expanded(
+                        child: Text(
+                          'Before Punch-Out Check',
+                          textAlign: TextAlign.center,
+                          style: TextStyle(
+                            color: Colors.white,
+                            fontSize: 18,
+                            fontWeight: FontWeight.w800,
+                          ),
+                        ),
+                      ),
+                      IconButton(
+                        icon: const Icon(
+                          Icons.refresh_rounded,
+                          color: Colors.white70,
+                        ),
+                        onPressed: _isLoading ? null : _fetchPunchOutTasks,
+                      ),
+                    ],
+                  ),
+                ),
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 16),
+                  child: Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 16,
+                      vertical: 12,
+                    ),
+                    decoration: BoxDecoration(
+                      color: Colors.white.withValues(alpha: 0.1),
+                      borderRadius: BorderRadius.circular(16),
+                      border: Border.all(
+                        color: AttendanceFlowTheme.pinkGlow.withValues(alpha: 0.45),
+                      ),
+                    ),
+                    child: Row(
+                      children: [
+                        Image.asset(
+                          resolveRoleAvatarAsset(widget.employeeRole),
+                          height: 88,
+                          fit: BoxFit.contain,
+                          errorBuilder: (_, __, ___) => const Icon(
+                            Icons.assignment_turned_in_rounded,
+                            color: Colors.white,
+                            size: 36,
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                'Hi ${widget.employeeName.trim().isNotEmpty ? widget.employeeName.trim() : "there"},\nBefore you punch out, please confirm the following:',
+                                style: const TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 14.5,
+                                  fontWeight: FontWeight.w800,
+                                  height: 1.25,
+                                ),
+                              ),
+                              if (totalCount > 0) ...[
+                                const SizedBox(height: 4),
+                                Text(
+                                  '$answeredCount of $totalCount answered',
+                                  style: TextStyle(
+                                    color: _allTasksAnswered
+                                        ? const Color(0xFF86EFAC)
+                                        : Colors.white70,
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                              ],
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 12),
+                Expanded(
+                  child: _isLoading
+                      ? const Center(
+                          child: CircularProgressIndicator(color: Colors.white),
+                        )
+                      : Container(
+                          margin: const EdgeInsets.symmetric(horizontal: 16),
+                          decoration: BoxDecoration(
+                            color: Colors.white,
+                            borderRadius: BorderRadius.circular(20),
+                            boxShadow: [
+                              BoxShadow(
+                                color: Colors.black.withValues(alpha: 0.25),
+                                blurRadius: 18,
+                                offset: const Offset(0, 6),
+                              ),
+                            ],
+                          ),
+                          child: totalCount == 0
+                              ? const Center(
+                                  child: Padding(
+                                    padding: EdgeInsets.all(24),
+                                    child: Text(
+                                      'No closing punch-out checks pending.\nTap RETURN TO PUNCH OUT below to finish your work.',
+                                      textAlign: TextAlign.center,
+                                      style: TextStyle(
+                                        color: Color(0xFF64748B),
+                                        fontSize: 14,
+                                        height: 1.5,
+                                      ),
+                                    ),
+                                  ),
+                                )
+                              : ListView.separated(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 14,
+                                    vertical: 12,
+                                  ),
+                                  itemCount: _punchOutTasks.length,
+                                  separatorBuilder: (_, __) => const Divider(
+                                    height: 16,
+                                    color: Color(0xFFF1F5F9),
+                                  ),
+                                  itemBuilder: (context, index) {
+                                    final task = _punchOutTasks[index];
+                                    final taskId =
+                                        task['id']?.toString() ?? '';
+                                    final isYes = _isTaskYes(task);
+                                    final isNo = _isTaskNo(task);
+                                    final isNoComplaint =
+                                        _isTaskNoComplaint(task);
+                                    final isToggling =
+                                        _togglingTaskIds.contains(taskId);
+                                    final title = task['title']?.toString() ??
+                                        'Closing Check';
+                                    final desc =
+                                        task['description']?.toString() ?? '';
+                                    final hasComplaintOption = title
+                                            .toLowerCase()
+                                            .contains('complaint') ||
+                                        title.contains('புகார்') ||
+                                        desc
+                                            .toLowerCase()
+                                            .contains('complaint') ||
+                                        desc.contains('புகார்');
+
+                                    return Row(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.center,
+                                      children: [
+                                        Text(
+                                          _resolveEmoji(task),
+                                          style: const TextStyle(fontSize: 22),
+                                        ),
+                                        const SizedBox(width: 10),
+                                        Expanded(
+                                          child: Column(
+                                            crossAxisAlignment:
+                                                CrossAxisAlignment.start,
+                                            children: [
+                                              Text(
+                                                title,
+                                                style: const TextStyle(
+                                                  fontSize: 13.5,
+                                                  fontWeight: FontWeight.w700,
+                                                  color: Color(0xFF1E293B),
+                                                  height: 1.25,
+                                                ),
+                                              ),
+                                              if (desc.isNotEmpty) ...[
+                                                const SizedBox(height: 2),
+                                                Text(
+                                                  desc,
+                                                  style: const TextStyle(
+                                                    fontSize: 11.5,
+                                                    color: Color(0xFF64748B),
+                                                  ),
+                                                ),
+                                              ],
+                                              if (task['requiresPhoto'] ==
+                                                  true) ...[
+                                                const SizedBox(height: 2),
+                                                const Text(
+                                                  '📷 Photo proof required for Yes',
+                                                  style: TextStyle(
+                                                    fontSize: 10.5,
+                                                    fontWeight: FontWeight.w700,
+                                                    color: Color(0xFFEA580C),
+                                                  ),
+                                                ),
+                                              ],
+                                            ],
+                                          ),
+                                        ),
+                                        const SizedBox(width: 8),
+                                        Wrap(
+                                          spacing: 6,
+                                          children: [
+                                            _TogglePill(
+                                              label: 'Yes',
+                                              selected: isYes,
+                                              selectedBg:
+                                                  const Color(0xFF16A34A),
+                                              unselectedBg:
+                                                  const Color(0xFFDCFCE7),
+                                              unselectedFg:
+                                                  const Color(0xFF15803D),
+                                              loading: isToggling && isYes,
+                                              onTap: isToggling
+                                                  ? null
+                                                  : () => _handleTaskAction(
+                                                      task, 'yes'),
+                                            ),
+                                            _TogglePill(
+                                              label: 'No',
+                                              selected: isNo,
+                                              selectedBg:
+                                                  const Color(0xFFDC2626),
+                                              unselectedBg:
+                                                  const Color(0xFFFEE2E2),
+                                              unselectedFg:
+                                                  const Color(0xFFDC2626),
+                                              loading: isToggling && isNo,
+                                              onTap: isToggling
+                                                  ? null
+                                                  : () => _handleTaskAction(
+                                                      task, 'no'),
+                                            ),
+                                            if (hasComplaintOption)
+                                              _TogglePill(
+                                                label: 'None',
+                                                selected: isNoComplaint,
+                                                selectedBg:
+                                                    const Color(0xFF0284C7),
+                                                unselectedBg:
+                                                    const Color(0xFFE0F2FE),
+                                                unselectedFg:
+                                                    const Color(0xFF0284C7),
+                                                loading: isToggling &&
+                                                    isNoComplaint,
+                                                onTap: isToggling
+                                                    ? null
+                                                    : () => _handleTaskAction(
+                                                        task, 'no_complaint'),
+                                              ),
+                                          ],
+                                        ),
+                                      ],
+                                    );
+                                  },
+                                ),
+                        ),
+                ),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 14, 16, 20),
+                  child: GlowingPrimaryButton(
+                    label: _allTasksAnswered
+                        ? '✅  DONE — TAP PUNCH OUT AGAIN'
+                        : 'ANSWER ALL CHECKS ($answeredCount/$totalCount)',
+                    enabled: _allTasksAnswered,
+                    onPressed: () => Navigator.pop(context, true),
                   ),
                 ),
               ],

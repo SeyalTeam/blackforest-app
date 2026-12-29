@@ -339,7 +339,6 @@ class _RankCardPageState extends State<RankCardPage> {
     final totalDaysInMonth = isToday ? 1 : isWeek ? 7 : 30;
     final onTimeDays = presentDays;
     final lateDays = 0;
-    final attendanceRate = isToday ? 100 : isWeek ? 100 : 96;
 
     final totalAssigned = isToday ? 10 : isWeek ? 45 : 150;
     final totalCompleted = isToday ? 10 : isWeek ? 43 : 144;
@@ -387,20 +386,16 @@ class _RankCardPageState extends State<RankCardPage> {
         },
       {
         'id': 'rule-attendance',
-        'title': '⏰ Shift Attendance & Punctuality',
+        'title': '⏰ Attendance',
         'category': 'attendance',
         'maxMarks': 100,
         'score': attScore,
         'ratingLabel': '🟢 Perfect / On-Time',
-        'summary': isToday
-            ? '1 shift (1 on-time, 0 late, 100% attendance)'
-            : isWeek
-                ? '$presentDays shifts ($onTimeDays on-time, $lateDays late, 100% attendance)'
-                : '$presentDays shifts ($onTimeDays on-time, $lateDays late, $attendanceRate% attendance)',
+        'summary': '',
       },
       {
         'id': 'rule-tasks',
-        'title': '📋 Daily Tasks & Routine Checklist',
+        'title': '📋 My Tasks',
         'category': 'tasks',
         'maxMarks': 100,
         'score': taskScore,
@@ -420,7 +415,7 @@ class _RankCardPageState extends State<RankCardPage> {
       if (isWaiterRole || (isChefRole && _isKitchen) || isSupervisorRole)
         {
           'id': 'rule-kot-time',
-          'title': isChefRole ? '⏱️ Kitchen KOT Timing (< 5m)' : '⏱️ KOT Timing',
+          'title': isChefRole ? '⏱️ Preparation Time' : '⏱️ KOT Timing',
           'category': 'kot_time',
           'maxMarks': 100,
           'score': kotScore,
@@ -515,7 +510,7 @@ class _RankCardPageState extends State<RankCardPage> {
       if (isChefRole && _isKitchen) ...[
         {
           'id': 'rule-chef-kitchen-volume',
-          'title': '🍳 Kitchen Order Production Value (₹)',
+          'title': '🍳 Production Value',
           'category': 'chef_kitchen_volume',
           'maxMarks': 100,
           'score': chefKitchenScore,
@@ -524,7 +519,7 @@ class _RankCardPageState extends State<RankCardPage> {
         },
         {
           'id': 'rule-chef-kitchen-qty',
-          'title': '🍽️ Kitchen Order Production Volume (Qty)',
+          'title': '🍽️ Production Volume',
           'category': 'chef_kitchen_qty',
           'maxMarks': 100,
           'score': chefKitchenScore,
@@ -540,20 +535,11 @@ class _RankCardPageState extends State<RankCardPage> {
           'ratingLabel': '🌟 Guest Delight (Positive)',
           'summary': '${isToday ? '4' : isWeek ? '18' : '64'} positive / 1 negative',
         },
-        {
-          'id': 'rule-chef-new-products',
-          'title': '🆕 New Product Introduction & Reach',
-          'category': 'chef_new_products',
-          'maxMarks': 100,
-          'score': 82,
-          'ratingLabel': '🟢 Strong Reach',
-          'summary': '2 products introduced • ₹${NumberFormat.decimalPattern('en_IN').format(isToday ? 650 : isWeek ? 3200 : 7800)} reach',
-        },
       ],
       if (isChefRole && _isStock) ...[
         {
           'id': 'rule-chef-stock-fulfillment',
-          'title': '📦 Stock Order Fulfillment',
+          'title': '📦 Stock Fulfillment',
           'category': 'chef_stock_fulfillment',
           'maxMarks': 100,
           'score': chefStockFulfillScore,
@@ -562,7 +548,7 @@ class _RankCardPageState extends State<RankCardPage> {
         },
         {
           'id': 'rule-chef-stock-volume',
-          'title': '💰 Stock Order Production Value (₹)',
+          'title': '💰 Stock Value',
           'category': 'chef_stock_volume',
           'maxMarks': 100,
           'score': chefStockVolScore,
@@ -571,7 +557,7 @@ class _RankCardPageState extends State<RankCardPage> {
         },
         {
           'id': 'rule-chef-stock-qty',
-          'title': '📦 Stock Order Production Volume (Units)',
+          'title': '📦 Stock Volume',
           'category': 'chef_stock_qty',
           'maxMarks': 100,
           'score': chefStockVolScore,
@@ -590,13 +576,13 @@ class _RankCardPageState extends State<RankCardPage> {
       ],
       if (isChefRole && (_isKitchen || _isStock)) ...[
         {
-          'id': 'rule-chef-raw-material-usage',
-          'title': '🥣 Raw Material Usage (Request vs Issued)',
-          'category': 'chef_raw_material_usage',
+          'id': 'rule-chef-new-products',
+          'title': '🆕 New Product Introduction & Reach',
+          'category': 'chef_new_products',
           'maxMarks': 100,
-          'score': 96,
-          'ratingLabel': '🌟 Exact Request vs Issue Match',
-          'summary': 'Requested vs store-issued quantities aligned',
+          'score': 82,
+          'ratingLabel': '🟢 Strong Reach',
+          'summary': '2 products introduced • ₹${NumberFormat.decimalPattern('en_IN').format(isToday ? 650 : isWeek ? 3200 : 7800)} reach',
         },
         {
           'id': 'rule-chef-recipe-variance',
@@ -820,7 +806,7 @@ class _RankCardPageState extends State<RankCardPage> {
         'ratingLabel': '🟢 Excellent (< 30s)',
       },
       'rule2Attendance': {
-        'ruleTitle': '⏰ Shift Attendance & Punctuality',
+        'ruleTitle': '⏰ Attendance',
         'score': attScore,
         'presentDays': presentDays,
         'totalDaysInMonth': totalDaysInMonth,
@@ -830,7 +816,7 @@ class _RankCardPageState extends State<RankCardPage> {
         'ratingLabel': '🟢 Perfect / On-Time',
       },
       'rule3Tasks': {
-        'ruleTitle': '📋 Daily Tasks & Routine Checklist',
+        'ruleTitle': '📋 My Tasks',
         'score': taskScore,
         'totalAssigned': totalAssigned,
         'totalCompleted': totalCompleted,
@@ -1626,9 +1612,9 @@ class _RankCardPageState extends State<RankCardPage> {
                   Text(
                     item['title'] as String,
                     style: const TextStyle(
-                      fontSize: 13,
-                      fontWeight: FontWeight.w700,
-                      color: Color(0xFF1E293B),
+                      fontSize: 13.5,
+                      fontWeight: FontWeight.w900,
+                      color: Color(0xFF0F172A),
                     ),
                   ),
                   if (summary.isNotEmpty) ...[
@@ -1719,18 +1705,38 @@ class _RankCardPageState extends State<RankCardPage> {
 
     return rules.map((r) {
       final map = r is Map ? r : <String, dynamic>{};
+      final cat = (map['category'] ?? '').toString().toLowerCase().trim();
       final rawTitle = (map['title'] ?? '').toString();
       // Remove leading emojis and strip legacy SLA label if cached rule titles had it
-      final cleanTitle = rawTitle
+      var cleanTitle = rawTitle
           .replaceAll(RegExp(r'^[\u{1F300}-\u{1F9FF}\u{2600}-\u{26FF}\u{2700}-\u{27BF}\s]+', unicode: true), '')
           .replaceAll(RegExp(r'\bSLA\b', caseSensitive: false), '')
           .replaceAll(RegExp(r'\s{2,}'), ' ')
           .trim();
+      if (cat == 'attendance') {
+        cleanTitle = 'Attendance';
+      } else if (cat == 'tasks') {
+        cleanTitle = 'My Tasks';
+      } else if (cat == 'kot_time' &&
+          (_employeeRole.toLowerCase().contains('chef') ||
+              _employeeRole.toLowerCase().contains('kitchen'))) {
+        cleanTitle = 'Preparation Time';
+      } else if (cat == 'chef_kitchen_volume') {
+        cleanTitle = 'Production Value';
+      } else if (cat == 'chef_kitchen_qty') {
+        cleanTitle = 'Production Volume';
+      } else if (cat == 'chef_stock_fulfillment') {
+        cleanTitle = 'Stock Fulfillment';
+      } else if (cat == 'chef_stock_volume') {
+        cleanTitle = 'Stock Value';
+      } else if (cat == 'chef_stock_qty') {
+        cleanTitle = 'Stock Volume';
+      }
       final score = ((map['score'] as num?) ?? 0).round();
       final maxMarks = ((map['maxMarks'] as num?) ?? 100).round();
       final percent = maxMarks > 0 ? ((score / maxMarks) * 100).round() : score;
-      final summaryText = (map['summary'] ?? map['ratingLabel'] ?? '')
-          .toString()
+      final rawSummary = cat == 'attendance' ? '' : (map['summary'] ?? map['ratingLabel'] ?? '').toString();
+      final summaryText = rawSummary
           .replaceAll(RegExp(r'\bSLA\b', caseSensitive: false), '')
           .replaceAll(RegExp(r'\s{2,}'), ' ')
           .trim();
